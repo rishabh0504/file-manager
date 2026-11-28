@@ -39,6 +39,8 @@ This document is the **shippable product plan** and delivery checklist. The engi
 | Byte verify O(N) vs canonical file | Implemented (`verifier`) |
 | Smart keep scoring + root order | Implemented (`resolver`, UI root reorder) |
 | Dry run / delete / hard link | Implemented |
+| Dual pane: two folders side by side, tick and move either way, new folder | Implemented (`app/dual`, `ui/dual_panel`) |
+| Moves never overwrite; taken names get `_v2`, `_v3` | Implemented (`app/fs_ops`) |
 | Hash cache (incremental rescans) | Implemented: SQLite (WAL), incremental upserts, one-time migration from the legacy blob (`cache`) |
 | Glob excludes + subtree path excludes | Implemented |
 | Per-folder config types + summaries | Implemented (`FolderConfig`, `FolderSummary`) |

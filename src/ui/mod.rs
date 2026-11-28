@@ -1,4 +1,5 @@
 pub mod confirm_dialog;
+pub mod dual_panel;
 pub mod icons;
 pub mod modal;
 pub mod explorer_panel;

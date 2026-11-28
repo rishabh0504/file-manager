@@ -18,7 +18,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    // Visual review aid: `--snapshot <out.png> [results|scan|explorer|staging|queues|empty|archives|compare|twins]`.
+    // Visual review aid: `--snapshot <out.png> [results|scan|explorer|staging|queues|empty|archives|compare|twins|dual]`.
     let snapshot = args.iter().position(|a| a == "--snapshot").and_then(|i| {
         let path = PathBuf::from(args.get(i + 1)?);
         let screen = args.get(i + 2).cloned().unwrap_or_else(|| "results".into());
@@ -92,6 +92,16 @@ fn prepare_screen(app: &mut SortwiseApp, screen: &str) {
         }
         "explorer" => {
             app.mode = app::AppMode::Explorer;
+        }
+        "dual" => {
+            let _ = demo_result(4); // makes the demo files exist
+            let library = std::env::temp_dir().join("sfm_demo_library");
+            app.mode = app::AppMode::DualPane;
+            app.explorer_dir = library.join("Photos");
+            app.dual_ensure_loaded();
+            app.dual_navigate(1, library);
+            app.dual_toggle(0, 0, false);
+            app.dual_toggle(0, 2, true);
         }
         "files" => {
             let _ = demo_result(4); // makes the demo files exist

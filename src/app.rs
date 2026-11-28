@@ -16,9 +16,11 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod dual;
 mod explorer;
 mod files;
 mod fs_ops;
+mod pane_move;
 mod preview;
 mod scan;
 mod staging;
@@ -27,11 +29,15 @@ mod ui_loop;
 #[cfg(test)]
 mod tests;
 
+pub use dual::DualState;
 pub use types::*;
+pub(crate) use explorer::{list_dir, sort_entries};
 pub(crate) use fs_ops::*;
 
 pub struct SortwiseApp {
     pub mode: AppMode,
+    /// Two-pane view: listings, ticks and the running move.
+    pub dual: DualState,
     // ---- Explorer state ----
     pub explorer_dir: PathBuf,
     pub explorer_entries: Vec<ExplorerEntry>,
@@ -286,6 +292,7 @@ impl Default for SortwiseApp {
         }
         Self {
             mode: AppMode::default(),
+            dual: DualState::default(),
             explorer_dir: home,
             explorer_entries: Vec::new(),
             explorer_loaded_dir: None,

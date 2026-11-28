@@ -12,6 +12,7 @@ pub fn page_title(mode: AppMode, view: AppView) -> &'static str {
     match (mode, view) {
         (AppMode::Explorer, _) => "Explorer",
         (AppMode::AllFiles, _) => "All files",
+        (AppMode::DualPane, _) => "Dual pane",
         (AppMode::Dedupe, AppView::Results) => "Duplicate results",
         (AppMode::Dedupe, _) => "Duplicates",
         (AppMode::CompareSourceDest, AppView::Results) => "Compare results",
@@ -125,6 +126,14 @@ pub fn nav(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool) {
         app.view = AppView::Scan;
         if app.files_view_dir.is_none() {
             app.files_view_dir = Some(app.explorer_dir.clone());
+        }
+    }
+
+    if nav_item(ui, Icons::COLUMNS, "Dual pane", mode == AppMode::DualPane, rail, "Two folders side by side; move between them") {
+        app.mode = AppMode::DualPane;
+        // Files may have changed elsewhere since the panes were last listed.
+        for pane in &mut app.dual.panes {
+            pane.loaded = false;
         }
     }
 

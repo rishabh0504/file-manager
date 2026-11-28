@@ -378,65 +378,19 @@ impl SortwiseApp {
         self.navigation_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.thumbnail_loading.clear();
         self.explorer_error = None;
-        let mut entries = Vec::new();
-        match std::fs::read_dir(&self.explorer_dir) {
-            Ok(rd) => {
-                for e in rd.flatten() {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    let meta = e.metadata().ok();
-                    let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-                    // Always include hidden; never include known system junk.
-                    if is_system_entry(&name, is_dir) {
-                        continue;
-                    }
-                    // In Folders mode, always include hidden child folders; in other modes respect explorer_show_hidden.
-                    if !self.explorer_show_hidden && self.explorer_view_mode != ExplorerViewMode::Folders && name.starts_with('.') {
-                        continue;
-                    }
-                    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                    let modified = meta.as_ref().and_then(|m| m.modified().ok());
-                    entries.push(ExplorerEntry {
-                        name,
-                        path: e.path(),
-                        is_dir,
-                        size,
-                        modified,
-                    });
-                }
-            }
-            Err(err) => {
-                self.explorer_error = Some(err.to_string());
-            }
-        }
+        // Folders mode always includes hidden child folders; other modes follow the setting.
+        let show_hidden = self.explorer_show_hidden || self.explorer_view_mode == ExplorerViewMode::Folders;
+        let entries = list_dir(&self.explorer_dir, show_hidden).unwrap_or_else(|err| {
+            self.explorer_error = Some(err.to_string());
+            Vec::new()
+        });
         self.explorer_entries = entries;
         self.explorer_loaded_dir = Some(self.explorer_dir.clone());
         self.explorer_sort_entries();
     }
 
     pub fn explorer_sort_entries(&mut self) {
-        let key = self.explorer_sort_key;
-        let asc = self.explorer_sort_asc;
-        self.explorer_entries.sort_by(|a, b| {
-            // Folders always group before files.
-            if a.is_dir != b.is_dir {
-                return b.is_dir.cmp(&a.is_dir);
-            }
-            let ord = match key {
-                ExplorerSortKey::Name => a.name.chars().map(|c| c.to_ascii_lowercase()).cmp(b.name.chars().map(|c| c.to_ascii_lowercase())),
-                ExplorerSortKey::Size => a.size.cmp(&b.size),
-                ExplorerSortKey::Modified => a.modified.cmp(&b.modified),
-                ExplorerSortKey::Kind => {
-                    let ea = a.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                    let eb = b.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                    ea.chars().map(|c| c.to_ascii_lowercase()).cmp(eb.chars().map(|c| c.to_ascii_lowercase()))
-                }
-            };
-            if asc {
-                ord
-            } else {
-                ord.reverse()
-            }
-        });
+        sort_entries(&mut self.explorer_entries, self.explorer_sort_key, self.explorer_sort_asc);
     }
 
     pub fn explorer_set_sort(&mut self, key: ExplorerSortKey) {
@@ -475,6 +429,10 @@ impl SortwiseApp {
     pub fn explorer_extract_zip(&mut self, zip: &std::path::Path) {
         if self.extract_rx.is_some() {
             self.explorer_status = Some("Another archive is still extracting.".into());
+            return;
+        }
+        if self.dual_moving() {
+            self.explorer_status = Some(super::dual::MOVER_BUSY.into());
             return;
         }
         let parent = zip.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.explorer_dir.clone());
@@ -550,4 +508,46 @@ fn run_unzip(zip: &Path, dest: &Path) -> Result<(), String> {
         Ok(s) => Err(format!("unzip exited with {:?}", s.code())),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Entries of one folder, without system junk. `show_hidden` includes dot names.
+pub(crate) fn list_dir(dir: &Path, show_hidden: bool) -> std::io::Result<Vec<ExplorerEntry>> {
+    let mut entries = Vec::new();
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let meta = e.metadata().ok();
+        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        if is_system_entry(&name, is_dir) || (!show_hidden && name.starts_with('.')) {
+            continue;
+        }
+        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let modified = meta.as_ref().and_then(|m| m.modified().ok());
+        entries.push(ExplorerEntry { name, path: e.path(), is_dir, size, modified });
+    }
+    Ok(entries)
+}
+
+/// Folders first, then by `key`.
+pub(crate) fn sort_entries(entries: &mut [ExplorerEntry], key: ExplorerSortKey, asc: bool) {
+    entries.sort_by(|a, b| {
+        // Folders always group before files.
+        if a.is_dir != b.is_dir {
+            return b.is_dir.cmp(&a.is_dir);
+        }
+        let ord = match key {
+            ExplorerSortKey::Name => a.name.chars().map(|c| c.to_ascii_lowercase()).cmp(b.name.chars().map(|c| c.to_ascii_lowercase())),
+            ExplorerSortKey::Size => a.size.cmp(&b.size),
+            ExplorerSortKey::Modified => a.modified.cmp(&b.modified),
+            ExplorerSortKey::Kind => {
+                let ea = a.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                let eb = b.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                ea.chars().map(|c| c.to_ascii_lowercase()).cmp(eb.chars().map(|c| c.to_ascii_lowercase()))
+            }
+        };
+        if asc {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
 }

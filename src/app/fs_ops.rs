@@ -1,51 +1,116 @@
 //! File-system helpers: fast move, unique destinations, search collapsing, media walk.
 use super::*;
 
-/// Move a file as fast as possible:
-/// 1. `rename(2)` — atomic, instant on same filesystem.
-/// 2. `cp -c` — APFS copy-on-write clone (macOS), instant regardless of file size.
-/// 3. `cp`    — regular copy for non-APFS volumes, then delete source.
-pub(crate) fn fast_move(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    // Safety guard: NEVER overwrite an existing destination file, directory, or symlink!
-    if dst.symlink_metadata().is_ok() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            format!("Destination already exists: {}", dst.display()),
-        ));
-    }
-
-    // Fastest path: atomic rename (same volume)
-    if std::fs::rename(src, dst).is_ok() {
-        return Ok(());
-    }
-
-    // macOS: try APFS clone via `cp -c` (copy-on-write, ~instant)
+/// Rename that never replaces: an existing `dst` fails with `AlreadyExists`.
+/// macOS does this atomically; volumes without that support, and other platforms, check first
+/// and then rename, which leaves a very short window.
+pub(crate) fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let clone = std::process::Command::new("cp")
-            .args(["-c", "--"])
-            .arg(src)
-            .arg(dst)
-            .status();
-        if clone.map(|s| s.success()).unwrap_or(false) {
-            std::fs::remove_file(src)?;
+        use std::os::unix::ffi::OsStrExt;
+        let from = std::ffi::CString::new(src.as_os_str().as_bytes())?;
+        let to = std::ffi::CString::new(dst.as_os_str().as_bytes())?;
+        // SAFETY: both pointers are NUL-terminated strings that live across the call.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
             return Ok(());
         }
-        // `dst` did not exist before, so anything there now is a partial clone.
-        let _ = std::fs::remove_file(dst);
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ENOTSUP) {
+            return Err(err);
+        }
     }
-
-    // Generic fallback: copy (keeps permissions) + delete. A failed copy must not leave a
-    // partial file behind, and the source is only removed after the copy fully succeeded.
-    if let Err(e) = std::fs::copy(src, dst) {
-        let _ = std::fs::remove_file(dst);
-        return Err(e);
+    if dst.symlink_metadata().is_ok() {
+        return Err(already_exists(dst));
     }
-    std::fs::remove_file(src)?;
-    Ok(())
+    std::fs::rename(src, dst)
 }
 
-/// Move a directory as a unit: rename when possible, else recursive copy + delete.
+fn already_exists(dst: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("Destination already exists: {}", dst.display()),
+    )
+}
+
+/// True when a rename failed only because source and destination are on different volumes.
+fn is_cross_device(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        err.raw_os_error() == Some(libc::EXDEV)
+    }
+    #[cfg(windows)]
+    {
+        err.raw_os_error() == Some(17) // ERROR_NOT_SAME_DEVICE
+    }
+}
+
+/// Create a private, hidden working folder beside `dst`. `create_dir` fails if the name is
+/// taken, so nothing that already exists is ever written into.
+fn staging_dir_for(dst: &Path) -> std::io::Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = parent.join(format!(".sortwise-partial-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Cross-volume half of a move: copy into a staging folder, then publish under `dst` without
+/// replacing anything. On failure only the staging folder is removed. The source is untouched.
+pub(crate) fn copy_then_publish(
+    src: &Path,
+    dst: &Path,
+    copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let staging = staging_dir_for(dst)?;
+    let part = staging.join(dst.file_name().unwrap_or_else(|| "item".as_ref()));
+    let result = copy(src, &part).and_then(|()| rename_no_replace(&part, dst));
+    // Only ever our own working folder: empty on success, a partial copy on failure.
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+fn source_not_removed(dst: &Path, err: std::io::Error) -> std::io::Error {
+    std::io::Error::other(format!(
+        "Copied to {}, but the original could not be removed: {err}",
+        dst.display()
+    ))
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("cp").args(["-R", "--"]).arg(src).arg(dst).status();
+        if status.map(|s| s.success()).unwrap_or(false) {
+            return Ok(());
+        }
+        let _ = std::fs::remove_dir_all(dst);
+    }
+    copy_dir_recursive(src, dst)
+}
+
+/// Move a file to exactly `dst`, never overwriting:
+/// 1. no-replace rename: instant on the same volume.
+/// 2. other volume: copy to a staging name, publish, then delete the source.
+pub(crate) fn fast_move(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    if dst.symlink_metadata().is_ok() {
+        return Err(already_exists(dst));
+    }
+    match rename_no_replace(src, dst) {
+        Ok(()) => return Ok(()),
+        Err(e) if !is_cross_device(&e) => return Err(e),
+        Err(_) => {}
+    }
+    copy_then_publish(src, dst, |from, to| std::fs::copy(from, to).map(|_| ()))?;
+    std::fs::remove_file(src).map_err(|e| source_not_removed(dst, e))
+}
+
+/// Move a directory as a unit, with the same guarantees as [`fast_move`].
 pub(crate) fn fast_move_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     // A folder can never move into itself: the copy fallback would recurse, and the final
     // remove of `src` would also delete the copy inside it.
@@ -55,39 +120,16 @@ pub(crate) fn fast_move_dir(src: &std::path::Path, dst: &std::path::Path) -> std
             format!("Cannot move {} into itself", src.display()),
         ));
     }
-    // Safety guard: NEVER overwrite an existing destination directory, file, or symlink!
     if dst.symlink_metadata().is_ok() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            format!("Destination directory already exists: {}", dst.display()),
-        ));
+        return Err(already_exists(dst));
     }
-
-    if std::fs::rename(src, dst).is_ok() {
-        return Ok(());
+    match rename_no_replace(src, dst) {
+        Ok(()) => return Ok(()),
+        Err(e) if !is_cross_device(&e) => return Err(e),
+        Err(_) => {}
     }
-
-    #[cfg(target_os = "macos")]
-    {
-        let status = std::process::Command::new("cp")
-            .args(["-R", "--"])
-            .arg(src)
-            .arg(dst)
-            .status();
-        if status.map(|s| s.success()).unwrap_or(false) {
-            std::fs::remove_dir_all(src)?;
-            return Ok(());
-        }
-        // Clean partial dest if `cp` left anything behind.
-        let _ = std::fs::remove_dir_all(dst);
-    }
-
-    if let Err(e) = copy_dir_recursive(src, dst) {
-        let _ = std::fs::remove_dir_all(dst);
-        return Err(e);
-    }
-    std::fs::remove_dir_all(src)?;
-    Ok(())
+    copy_then_publish(src, dst, copy_tree)?;
+    std::fs::remove_dir_all(src).map_err(|e| source_not_removed(dst, e))
 }
 
 pub(crate) fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
@@ -114,69 +156,94 @@ pub(crate) fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -
     Ok(())
 }
 
-/// Move one file or folder into `target_dir`, creating it if needed. A name that already
-/// exists there is never overwritten: the incoming item gets a unique name (`name_1.ext`,
-/// `Folder_2`). Returns whether the item left its source.
+/// Move one file or folder into the existing folder `dir` and return where it landed. The name
+/// is kept unless it is taken, then `_v2`, `_v3`, … is added. Never creates `dir`.
+pub(crate) fn move_item(src: &Path, dir: &Path) -> std::io::Result<PathBuf> {
+    let meta = src.symlink_metadata()?;
+    if !meta.is_dir() && !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Links and special files cannot be moved",
+        ));
+    }
+    if !dir.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "The destination folder no longer exists",
+        ));
+    }
+    // Retried only when another program takes the chosen name before the move lands.
+    for _ in 0..16 {
+        let (dest, result) = if meta.is_dir() {
+            let dest = unique_moved_dir_dest(dir, src.file_name().unwrap_or_default());
+            let result = fast_move_dir(src, &dest);
+            (dest, result)
+        } else {
+            let dest = unique_file_dest(dir, src);
+            let result = fast_move(src, &dest);
+            (dest, result)
+        };
+        match result {
+            Ok(()) => return Ok(dest),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(already_exists(&dir.join(src.file_name().unwrap_or_default())))
+}
+
+/// [`move_item`] for staged moves: creates the target folder if needed. Returns whether the
+/// item left its source.
 pub(crate) fn move_into_dir(path: &Path, target_dir: &Path) -> bool {
     if !target_dir.is_dir() && std::fs::create_dir_all(target_dir).is_err() {
         return false;
     }
-    let Ok(meta) = path.symlink_metadata() else {
-        return false;
-    };
-    if meta.is_dir() {
-        let dest = unique_dir_dest(target_dir, path.file_name().unwrap_or_default());
-        fast_move_dir(path, &dest).is_ok()
-    } else if meta.is_file() {
-        let dest = unique_file_dest(target_dir, path);
-        fast_move(path, &dest).is_ok()
-    } else {
-        false
-    }
+    move_item(path, target_dir).is_ok()
 }
 
-/// Unique destination for a directory: `Name`, then `Name_2`, `Name_3`, …
-/// Never overwrites an existing directory, file, or symlink.
-pub fn unique_dir_dest(target_dir: &std::path::Path, folder_name: impl AsRef<std::ffi::OsStr>) -> PathBuf {
-    let folder_name = folder_name.as_ref();
-    let mut dest = target_dir.join(folder_name);
-    let mut counter = 2u32;
+/// First free path in `dir`: `first`, then `numbered(2)`, `numbered(3)`, …
+fn first_free(dir: &Path, first: &std::ffi::OsStr, numbered: impl Fn(u32) -> std::ffi::OsString) -> PathBuf {
+    let mut dest = dir.join(first);
+    let mut n = 2u32;
     while dest.symlink_metadata().is_ok() {
-        let mut name = folder_name.to_os_string();
-        name.push(format!("_{counter}"));
-        dest = target_dir.join(name);
-        counter += 1;
+        dest = dir.join(numbered(n));
+        n += 1;
     }
     dest
 }
 
-/// Unique non-colliding destination path for a file: `Name.ext`, then `Name_1.ext`, `Name_2.ext`, …
-/// Never overwrites an existing file, directory, or symlink.
+fn with_suffix(base: &std::ffi::OsStr, suffix: String) -> std::ffi::OsString {
+    let mut name = base.to_os_string();
+    name.push(suffix);
+    name
+}
+
+/// Folder for an extracted archive: `Name`, then `Name_2`, `Name_3`, … Not used for moves.
+pub fn unique_dir_dest(target_dir: &std::path::Path, folder_name: impl AsRef<std::ffi::OsStr>) -> PathBuf {
+    let name = folder_name.as_ref();
+    first_free(target_dir, name, |n| with_suffix(name, format!("_{n}")))
+}
+
+/// Destination for a moved folder: `Name`, then `Name_v2`, `Name_v3`, …
+pub fn unique_moved_dir_dest(target_dir: &std::path::Path, folder_name: impl AsRef<std::ffi::OsStr>) -> PathBuf {
+    let name = folder_name.as_ref();
+    first_free(target_dir, name, |n| with_suffix(name, format!("_v{n}")))
+}
+
+/// Destination for a moved file: `Name.ext`, then `Name_v2.ext`, `Name_v3.ext`, …
 pub fn unique_file_dest(target_dir: &std::path::Path, file_path: &std::path::Path) -> PathBuf {
     // Work on OsStr so names that are not valid UTF-8 keep their real name.
-    let original_name = file_path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_else(|| "file".into());
-    let stem = file_path
-        .file_stem()
-        .map(|s| s.to_os_string())
-        .unwrap_or_else(|| "file".into());
-    let ext = file_path.extension().map(|e| e.to_os_string());
-
-    let mut dest = target_dir.join(&original_name);
-    let mut counter = 1u32;
-    while dest.symlink_metadata().is_ok() {
-        let mut new_name = stem.clone();
-        new_name.push(format!("_{counter}"));
-        if let Some(ext) = &ext {
-            new_name.push(".");
-            new_name.push(ext);
+    let original = file_path.file_name().unwrap_or_else(|| "file".as_ref());
+    let stem = file_path.file_stem().unwrap_or_else(|| "file".as_ref());
+    let ext = file_path.extension();
+    first_free(target_dir, original, |n| {
+        let mut name = with_suffix(stem, format!("_v{n}"));
+        if let Some(ext) = ext {
+            name.push(".");
+            name.push(ext);
         }
-        dest = target_dir.join(&new_name);
-        counter += 1;
-    }
-    dest
+        name
+    })
 }
 
 /// Drop search hits that live under a matched folder (folder is the selectable unit).
