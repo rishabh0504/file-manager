@@ -562,10 +562,18 @@ pub fn recursive_files_view(app: &mut SortwiseApp, ui: &mut egui::Ui, table_h: f
     let mut row_pick: Option<(PathBuf, String)> = None;
     let mut unstage: Option<PathBuf> = None;
     let mut open: Option<PathBuf> = None;
-    ScrollArea::vertical()
-        .max_height(table_h)
-        .auto_shrink([false, false])
-        .show_rows(ui, CARD_H + CARD_GAP, rows, |ui, range| {
+    let mut area = ScrollArea::vertical().max_height(table_h).auto_shrink([false, false]);
+    if app.files_focus.take_scroll() {
+        let pos = app
+            .explorer_files_view
+            .iter()
+            .position(|&i| app.files_focus.is(&app.explorer_files[i].path));
+        if let Some(pos) = pos {
+            let offset = crate::ui::list_focus::row_offset(ui, Some(pos / cols), rows, CARD_H + CARD_GAP, table_h);
+            area = area.vertical_scroll_offset(offset);
+        }
+    }
+    area.show_rows(ui, CARD_H + CARD_GAP, rows, |ui, range| {
             ui.spacing_mut().item_spacing = egui::vec2(CARD_GAP, CARD_GAP);
             for r in range {
                 ui.horizontal(|ui| {
@@ -707,6 +715,9 @@ fn file_card(
     // covers it, so the pointer's top layer has to be this card's layer. Child widgets are
     // excluded by rect, because the card's own hit area would otherwise sit above them.
     let rect = frame.response.rect;
+    if app.files_focus.is(&path) {
+        crate::ui::list_focus::outline(ui, rect);
+    }
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let own_layer = ui.layer_id();
     let over_card = !app.explorer_preview_open

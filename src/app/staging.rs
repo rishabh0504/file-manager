@@ -150,6 +150,7 @@ impl SortwiseApp {
             skip_logs_and_locks: self.skip_logs_and_locks,
             io_profile: self.io_profile,
             match_media_payload: self.match_media_payload,
+            nav_collapsed: self.nav_collapsed,
         }
     }
 
@@ -162,6 +163,7 @@ impl SortwiseApp {
         self.skip_logs_and_locks = s.skip_logs_and_locks;
         self.io_profile = s.io_profile;
         self.match_media_payload = s.match_media_payload;
+        self.nav_collapsed = s.nav_collapsed;
     }
 
     /// Size of a movable-queue item, read once and cached (P-5).
@@ -292,6 +294,7 @@ impl SortwiseApp {
 
     /// Collect a finished background Items move: drop moved items, keep failed ones.
     pub fn poll_movable_move(&mut self) {
+        let was_busy = self.movable_moving || self.explorer_queue_submitting;
         let Some(rx) = &self.movable_move_rx else {
             return;
         };
@@ -327,6 +330,9 @@ impl SortwiseApp {
             format!("Moved {ok} item(s); {failed} failed and are still staged.")
         });
         self.explorer_reload();
+        if was_busy && !(self.movable_moving || self.explorer_queue_submitting) {
+            self.dual_invalidate();
+        }
     }
 
     /// Re-pick the destination folder for queue[idx].
@@ -422,6 +428,7 @@ impl SortwiseApp {
     /// Poll the background submit thread; on completion clear moved items and
     /// refresh the listing. Mirrors `poll_archive_files_move_result`.
     pub fn poll_queue_submit_result(&mut self) {
+        let was_busy = self.movable_moving || self.explorer_queue_submitting;
         if let Some(rx) = &self.explorer_queue_submit_rx {
             let (success_count, fail_count) = match rx.try_recv() {
                 Ok(counts) => counts,
@@ -464,6 +471,9 @@ impl SortwiseApp {
                 self.explorer_files_prune_missing();
                 self.explorer_reload();
             }
+        }
+        if was_busy && !(self.movable_moving || self.explorer_queue_submitting) {
+            self.dual_invalidate();
         }
     }
 }

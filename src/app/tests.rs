@@ -712,6 +712,11 @@ fn moving_into_a_missing_folder_does_not_create_it() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Read something from one pane.
+fn pane<R>(app: &mut SortwiseApp, side: usize, read: impl FnOnce(&SortwiseApp) -> R) -> R {
+    app.with_pane(side, |a| read(a))
+}
+
 /// Two scratch folders shown side by side.
 fn dual_app(name: &str) -> (SortwiseApp, PathBuf, PathBuf) {
     let root = scratch_dir(name);
@@ -764,8 +769,8 @@ fn dual_move_takes_only_ticked_items_and_keeps_both_on_collision() {
     assert_eq!(std::fs::read(right.join("clip.mp4")).unwrap(), b"existing");
     assert_eq!(std::fs::read(right.join("clip_v2.mp4")).unwrap(), b"incoming");
     assert_eq!(app.explorer_status.as_deref(), Some("Moved 2 (1 renamed)"));
-    assert!(app.dual.panes[0].checked.is_empty());
-    assert_eq!(app.dual.panes[1].entries.len(), 3);
+    assert!(app.dual_ticked(0).is_empty());
+    assert_eq!(pane(&mut app, 1, |a| a.explorer_entries.len()), 3);
 
     // And back from right to left.
     app.dual_check_all(1, true);
@@ -798,7 +803,7 @@ fn dual_move_blocks_staged_items_and_leaves_staging_alone() {
     assert_eq!(names_in(&right), ["free.mp4"]);
     assert_eq!(names_in(&left), ["has_queued", "holds_target", "item.mp4"]);
     assert_eq!(app.dual.failures.len(), 3);
-    assert_eq!(app.dual.panes[0].checked.len(), 3, "blocked items stay ticked");
+    assert_eq!(app.dual_ticked(0).len(), 3, "blocked items stay ticked");
     assert_eq!(app.explorer_queues[0].items.len(), 1);
     assert_eq!(app.movable_items.len(), 1);
     let _ = std::fs::remove_dir_all(left.parent().unwrap());
@@ -865,40 +870,142 @@ fn dual_panes_are_independent_and_ticks_follow_clicks() {
     app.dual_reload(0);
     app.dual_toggle(0, 0, false);
     app.dual_toggle(0, 2, true);
-    assert_eq!(app.dual.panes[0].checked.len(), 3);
+    assert_eq!(app.dual_ticked(0).len(), 3);
     app.dual_toggle(0, 0, false);
-    assert_eq!(app.dual.panes[0].checked.len(), 2);
+    assert_eq!(app.dual_ticked(0).len(), 2);
 
     app.dual_navigate(1, right.parent().unwrap().to_path_buf());
-    assert_eq!(app.dual.panes[0].dir, left);
-    assert_eq!(app.dual.panes[0].checked.len(), 2);
+    assert_eq!(app.dual_dir(0), left);
+    assert_eq!(app.dual_ticked(0).len(), 2);
 
     std::fs::remove_file(left.join("b")).unwrap();
     app.dual_reload(0);
-    assert_eq!(app.dual.panes[0].checked.len(), 1, "vanished files lose their tick");
+    assert_eq!(app.dual_ticked(0).len(), 1, "vanished files lose their tick");
     app.dual_check_all(0, true);
-    assert_eq!(app.dual.panes[0].checked.len(), 3);
+    assert_eq!(app.dual_ticked(0).len(), 3);
     app.dual_up(0);
-    assert!(app.dual.panes[0].checked.is_empty());
+    assert!(app.dual_ticked(0).is_empty());
     app.dual_back(0);
-    assert_eq!(app.dual.panes[0].dir, left);
+    assert_eq!(app.dual_dir(0), left);
     let _ = std::fs::remove_dir_all(left.parent().unwrap());
 }
 
 #[test]
-fn dual_new_folder_numbers_a_taken_name_and_rejects_paths() {
+fn dual_new_folder_is_one_click_and_never_reuses_a_name() {
     let (mut app, left, right) = dual_app("dual_newfolder");
     app.dual_new_folder(1);
-    std::fs::write(right.join("New Folder").join("keep"), b"k").unwrap();
+    std::fs::write(right.join("Untitled Folder").join("keep"), b"k").unwrap();
     app.dual_new_folder(1);
-    assert_eq!(names_in(&right), ["New Folder", "New Folder 2"]);
-    assert_eq!(names_in(&right.join("New Folder")), ["keep"]);
+    assert_eq!(names_in(&right), ["Untitled Folder", "Untitled Folder 2"]);
+    assert_eq!(names_in(&right.join("Untitled Folder")), ["keep"]);
     assert!(names_in(&left).is_empty());
-    for bad in ["../x", "a/b", ".."] {
-        app.dual.panes[1].new_folder_name = bad.into();
-        app.dual_new_folder(1);
+    assert!(pane(&mut app, 1, |a| a.explorer_focus.is(&right.join("Untitled Folder 2"))));
+    assert_eq!(pane(&mut app, 1, |a| a.explorer_entries.len()), 2);
+    let _ = std::fs::remove_dir_all(left.parent().unwrap());
+}
+
+#[test]
+fn going_up_lands_on_the_folder_just_left() {
+    let root = scratch_dir("focus_nav");
+    let deep = root.join("b").join("deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    let mut app = SortwiseApp::default();
+    app.explorer_dir = root.clone();
+
+    app.explorer_navigate(root.join("b"));
+    assert_eq!(app.explorer_focus.path, None, "a folder just entered starts at the top");
+    assert!(app.explorer_focus.take_scroll());
+    app.explorer_navigate(deep.clone());
+    app.explorer_go_up();
+    assert!(app.explorer_focus.is(&deep));
+    app.explorer_go_back();
+    app.explorer_go_back();
+    app.explorer_go_back();
+    assert_eq!(app.explorer_dir, root);
+    assert!(app.explorer_focus.is(&root.join("b")));
+    // Jumping several levels up lands on the first folder of the way back.
+    app.explorer_navigate(deep.clone());
+    app.explorer_navigate(root.clone());
+    assert!(app.explorer_focus.is(&root.join("b")));
+
+    app.dual_ensure_loaded();
+    app.dual_navigate(0, root.join("b"));
+    app.dual_up(0);
+    assert!(pane(&mut app, 0, |a| a.explorer_focus.is(&root.join("b"))));
+    app.dual_navigate(0, root.join("b"));
+    app.dual_back(0);
+    assert!(pane(&mut app, 0, |a| a.explorer_focus.is(&root.join("b"))));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn folder_modal_and_preview_return_to_what_was_last_viewed() {
+    let root = scratch_dir("focus_modal");
+    for d in ["one/sub", "two"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
     }
-    assert_eq!(names_in(&right), ["New Folder", "New Folder 2"]);
-    assert!(!right.parent().unwrap().join("x").exists());
+    std::fs::write(root.join("a.jpg"), b"a").unwrap();
+    std::fs::write(root.join("b.jpg"), b"b").unwrap();
+    let mut app = SortwiseApp::default();
+    app.explorer_dir = root.clone();
+    app.explorer_reload();
+
+    app.folder_modal_open_dir(root.join("one"));
+    app.folder_modal_open_dir(root.join("one").join("sub"));
+    app.folder_modal_open_dir(root.join("one"));
+    assert!(app.modal_focus.is(&root.join("one").join("sub")), "parent in the modal");
+    app.folder_modal_close();
+    assert!(app.explorer_focus.is(&root.join("one")));
+    assert!(!app.explorer_focus.take_scroll(), "same card: the list stays put");
+
+    app.folder_modal_open_dir(root.join("one"));
+    app.folder_modal_next();
+    app.folder_modal_close();
+    assert!(app.explorer_focus.is(&root.join("two")));
+    assert!(app.explorer_focus.take_scroll());
+
+    app.explorer_open_preview(root.join("a.jpg"));
+    app.explorer_open_preview(root.join("b.jpg"));
+    app.close_explorer_preview();
+    assert!(app.explorer_focus.is(&root.join("b.jpg")));
+    assert!(app.explorer_focus.take_scroll());
+
+    // A preview from somewhere else leaves the Explorer list alone.
+    app.explorer_open_preview(root.join("one").join("x.jpg"));
+    app.close_explorer_preview();
+    assert!(app.explorer_focus.is(&root.join("b.jpg")));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dual_panes_keep_their_own_view_and_leave_the_explorer_alone() {
+    let (mut app, left, right) = dual_app("dual_state");
+    let explorer_dir = app.explorer_dir.clone();
+    app.with_pane(0, |a| a.explorer_view_mode = ExplorerViewMode::Grid);
+    app.with_pane(1, |a| {
+        a.explorer_type_filter = ExplorerTypeFilter::Video;
+        a.explorer_filter = "x".into();
+    });
+    assert_eq!(pane(&mut app, 0, |a| (a.explorer_view_mode, a.explorer_filter.clone())), (ExplorerViewMode::Grid, String::new()));
+    assert_eq!(pane(&mut app, 1, |a| a.explorer_view_mode), ExplorerViewMode::List);
+    app.dual_navigate(0, right.clone());
+    app.bring_live(0);
+    assert_eq!(app.explorer_dir, explorer_dir);
+    assert_eq!(app.explorer_view_mode, ExplorerViewMode::List);
+    let _ = std::fs::remove_dir_all(left.parent().unwrap());
+}
+
+#[test]
+fn dual_move_ignores_ticks_hidden_by_a_filter() {
+    let (mut app, left, right) = dual_app("dual_hidden_tick");
+    std::fs::write(left.join("a.mp4"), b"v").unwrap();
+    std::fs::write(left.join("b.jpg"), b"i").unwrap();
+    app.dual_reload(0);
+    app.dual_check_all(0, true);
+    app.with_pane(0, |a| a.explorer_type_filter = ExplorerTypeFilter::Video);
+    app.dual_start_move(0);
+    wait_for_dual_move(&mut app);
+    assert_eq!(names_in(&right), ["a.mp4"]);
+    assert_eq!(names_in(&left), ["b.jpg"]);
     let _ = std::fs::remove_dir_all(left.parent().unwrap());
 }

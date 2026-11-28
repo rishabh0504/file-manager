@@ -27,6 +27,13 @@ impl eframe::App for SortwiseApp {
             }
             ctx.request_repaint();
         }
+        // Which listing the `explorer_*` fields hold this frame.
+        if self.mode == AppMode::DualPane {
+            self.dual_ensure_loaded();
+            self.bring_live(self.dual.active + 1);
+        } else {
+            self.bring_live(0);
+        }
         // Persist scan preferences when they change (U16). A failed write is reported once,
         // and the attempt is not repeated every frame.
         let current = self.current_settings();
@@ -98,64 +105,9 @@ impl eframe::App for SortwiseApp {
             self.explorer_ensure_loaded();
         }
 
-        // Poll recursive search results
-        if self.explorer_searching {
-            let (got, lost) = match &self.explorer_search_rx {
-                Some(rx) => match rx.try_recv() {
-                    Ok(entries) => (Some(entries), false),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => (None, false),
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => (None, true),
-                },
-                None => (None, true),
-            };
-            if lost {
-                // Worker ended without results: stop the spinner instead of waiting forever.
-                self.explorer_searching = false;
-                self.explorer_search_rx = None;
-            } else if let Some(entries) = got {
-                self.explorer_entries = entries;
-                self.explorer_sort_entries();
-                self.explorer_searching = false;
-                self.explorer_search_rx = None;
-                self.explorer_search_select_all();
-                ctx.request_repaint();
-            } else {
-                // Keep UI responsive while the worker runs.
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
-        }
-
-        // Debounced recursive search: fire only after 2s idle since last keystroke.
-        if self.mode == AppMode::Explorer {
-            let filter_changed = self.explorer_filter != self.explorer_last_filter;
-            self.explorer_last_filter = self.explorer_filter.clone();
-            if filter_changed {
-                if self.explorer_filter.trim().is_empty() {
-                    self.explorer_cancel_search();
-                    self.explorer_reload();
-                } else {
-                    // Abort in-flight work; wait for idle before scanning again.
-                    self.explorer_abort_in_flight_search();
-                    self.explorer_search_pending = true;
-                    self.explorer_search_typed_at = Some(Instant::now());
-                }
-            }
-
-            if self.explorer_search_pending {
-                if let Some(typed_at) = self.explorer_search_typed_at {
-                    let elapsed = typed_at.elapsed();
-                    if elapsed >= SEARCH_DEBOUNCE {
-                        if !self.explorer_filter.trim().is_empty() {
-                            self.explorer_search_recursive();
-                        } else {
-                            self.explorer_search_pending = false;
-                            self.explorer_search_typed_at = None;
-                        }
-                    } else {
-                        ctx.request_repaint_after(SEARCH_DEBOUNCE - elapsed);
-                    }
-                }
-            }
+        // The Dual pane view ticks each pane itself.
+        if self.mode != AppMode::DualPane {
+            self.explorer_tick_search(ctx);
         }
 
         let mode = self.mode;
@@ -163,8 +115,9 @@ impl eframe::App for SortwiseApp {
 
         // Left navigation (modes + places). Icon rail when the window is narrow or staging is open.
         let staging_open = self.movable_queue_open || self.explorer_queue_view_open;
-        let rail = crate::ui::style::is_narrow(ctx)
+        let forced_rail = crate::ui::style::is_narrow(ctx)
             || (staging_open && ctx.screen_rect().width() < 1200.0);
+        let rail = forced_rail || self.nav_collapsed;
         egui::SidePanel::left("nav")
             .resizable(false)
             .exact_width(if rail { crate::ui::shell::RAIL_W } else { crate::ui::shell::NAV_W })
@@ -174,7 +127,7 @@ impl eframe::App for SortwiseApp {
                     .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                     .stroke(egui::Stroke::new(1.0, p.border)),
             )
-            .show(ctx, |ui| crate::ui::shell::nav(self, ui, rail));
+            .show(ctx, |ui| crate::ui::shell::nav(self, ui, rail, forced_rail));
 
         egui::TopBottomPanel::top("top")
             .exact_height(crate::ui::style::H_TOOLBAR)
@@ -263,5 +216,73 @@ impl eframe::App for SortwiseApp {
                 crate::ui::player_window(self, ctx);
                 crate::ui::confirm_pending_action(self, ctx);
             });
+    }
+}
+
+impl SortwiseApp {
+    /// Collect finished recursive searches and start debounced ones for the live listing.
+    pub(crate) fn explorer_tick_search(&mut self, ctx: &egui::Context) {
+        // Poll recursive search results
+        if self.explorer_searching {
+            let (got, lost) = match &self.explorer_search_rx {
+                Some(rx) => match rx.try_recv() {
+                    Ok(entries) => (Some(entries), false),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => (None, false),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => (None, true),
+                },
+                None => (None, true),
+            };
+            if lost {
+                // Worker ended without results: stop the spinner instead of waiting forever.
+                self.explorer_searching = false;
+                self.explorer_search_rx = None;
+            } else if let Some(entries) = got {
+                self.explorer_entries = entries;
+                self.explorer_sort_entries();
+                self.explorer_searching = false;
+                self.explorer_search_rx = None;
+                // In the Dual pane nothing is ticked for the user: ticks decide what moves.
+                if self.mode != AppMode::DualPane {
+                    self.explorer_search_select_all();
+                }
+                ctx.request_repaint();
+            } else {
+                // Keep UI responsive while the worker runs.
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+
+        // Debounced recursive search: fire only after 2s idle since last keystroke.
+        if matches!(self.mode, AppMode::Explorer | AppMode::DualPane) {
+            let filter_changed = self.explorer_filter != self.explorer_last_filter;
+            self.explorer_last_filter = self.explorer_filter.clone();
+            if filter_changed {
+                if self.explorer_filter.trim().is_empty() {
+                    self.explorer_cancel_search();
+                    self.explorer_reload();
+                } else {
+                    // Abort in-flight work; wait for idle before scanning again.
+                    self.explorer_abort_in_flight_search();
+                    self.explorer_search_pending = true;
+                    self.explorer_search_typed_at = Some(Instant::now());
+                }
+            }
+
+            if self.explorer_search_pending {
+                if let Some(typed_at) = self.explorer_search_typed_at {
+                    let elapsed = typed_at.elapsed();
+                    if elapsed >= SEARCH_DEBOUNCE {
+                        if !self.explorer_filter.trim().is_empty() {
+                            self.explorer_search_recursive();
+                        } else {
+                            self.explorer_search_pending = false;
+                            self.explorer_search_typed_at = None;
+                        }
+                    } else {
+                        ctx.request_repaint_after(SEARCH_DEBOUNCE - elapsed);
+                    }
+                }
+            }
+        }
     }
 }

@@ -4,6 +4,7 @@
 
 use crate::app::{ExplorerEntry, ExplorerViewMode, SortwiseApp};
 use crate::ui::explorer_panel::draw_preview_or_icon;
+use crate::ui::list_focus;
 use crate::ui::preview::{format_bytes, reveal_in_folder};
 use crate::ui::style::{muted, secondary_button};
 use eframe::egui::{
@@ -63,12 +64,18 @@ pub fn render_folder_grid(
         return;
     }
 
-    ScrollArea::vertical()
+    let scroll_now = app.explorer_loaded_dir.as_ref() == Some(&app.explorer_dir) && app.explorer_focus.take_scroll();
+    let focus = app.explorer_focus.path.clone();
+    let focus_idx = focus.and_then(|p| app.explorer_entries.iter().position(|e| e.path == p));
+    let mut area = ScrollArea::vertical()
         .max_height(table_h)
         .auto_shrink([false, false])
         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-        .id_salt("folder_grid_scroll")
-        .show(ui, |ui| {
+        .id_salt("folder_grid_scroll");
+    if scroll_now {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area.show(ui, |ui| {
             let avail = ui.available_width() - 32.0;
             let cell = FOLDER_TILE_W + 14.0;
             // No column cap: wide windows get more columns and the gaps absorb the rest, so no dead space on the right.
@@ -84,6 +91,9 @@ pub fn render_folder_grid(
 
             ui.add_space(10.0);
             for chunk in folder_indices.chunks(cols) {
+                if scroll_now && focus_idx.is_some_and(|i| chunk.contains(&i)) {
+                    list_focus::scroll_to_next(ui, FOLDER_TILE_H);
+                }
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     ui.spacing_mut().item_spacing.x = spacing_x;
@@ -245,7 +255,19 @@ fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize) {
             e.name
         )
     };
-    resp.on_hover_text(hover_text);
+    if app.explorer_focus.is(&e.path) {
+        list_focus::outline(ui, resp.rect);
+    }
+    resp.clone().on_hover_text(hover_text);
+    if app.mode == crate::app::AppMode::DualPane {
+        // Drawn after the card, so it gets its own clicks.
+        let at = egui::Rect::from_min_size(egui::pos2(resp.rect.right() - 28.0, resp.rect.top() + 6.0), egui::vec2(22.0, 22.0));
+        let mut on = app.explorer_multi.contains(&e.path);
+        if ui.new_child(egui::UiBuilder::new().max_rect(at)).checkbox(&mut on, "").changed() {
+            let range = ui.input(|i| i.modifiers.shift);
+            crate::ui::explorer_panel::select_click(app, idx, range);
+        }
+    }
 
     if open_modal {
         app.folder_modal_open_dir(e.path.clone());
@@ -387,6 +409,8 @@ pub fn folder_contents_modal(app: &mut SortwiseApp, ctx: &egui::Context) {
                 .cloned()
                 .collect();
 
+            let scroll_now = app.modal_focus.take_scroll();
+            let focus = app.modal_focus.path.clone();
             if filtered_entries.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(48.0);
@@ -399,12 +423,15 @@ pub fn folder_contents_modal(app: &mut SortwiseApp, ctx: &egui::Context) {
                     }
                 });
             } else {
-                ScrollArea::vertical()
+                let mut area = ScrollArea::vertical()
                     .max_height(modal_body_h)
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                    .id_salt("modal_folder_grid_scroll")
-                    .show(ui, |ui| {
+                    .id_salt("modal_folder_grid_scroll");
+                if scroll_now {
+                    area = area.vertical_scroll_offset(0.0);
+                }
+                area.show(ui, |ui| {
                         let avail = ui.available_width() - 40.0;
                         // Rendered card = tile + frame padding (18 px); use it so columns never overflow.
                         let card_w = MODAL_TILE_W + 18.0;
@@ -422,6 +449,9 @@ pub fn folder_contents_modal(app: &mut SortwiseApp, ctx: &egui::Context) {
 
                         ui.add_space(12.0);
                         for chunk in filtered_entries.chunks(cols) {
+                            if scroll_now && chunk.iter().any(|e| focus.as_ref() == Some(&e.path)) {
+                                list_focus::scroll_to_next(ui, MODAL_TILE_H);
+                            }
                             ui.horizontal(|ui| {
                                 ui.add_space(16.0);
                                 ui.spacing_mut().item_spacing.x = spacing_x;
@@ -736,5 +766,8 @@ fn modal_item_card(
     } else {
         format!("{}\n(Click to preview)", e.name)
     };
+    if app.modal_focus.is(&e.path) {
+        list_focus::outline(ui, resp.rect);
+    }
     resp.on_hover_text(hover_text);
 }

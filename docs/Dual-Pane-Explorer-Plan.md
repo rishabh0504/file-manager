@@ -4,7 +4,10 @@ Written for: engineers implementing this in Sortwise (egui/eframe 0.29, Rust).
 
 Builds on [Handover.md](Handover.md) §2 safety rules and [Implementation-Plan.md](Implementation-Plan.md) working rules. Phase IDs (DP-1 …) are stable from this revision.
 
-**Status:** DP-1 … DP-5 implemented, not committed; manual pass pending · **Last updated:** 2026-11-29
+**Status:** DP-1 … DP-5 implemented. Later change (2026-11-29): each pane is now the full Explorer
+(list, grid, folders, search, filter, thumbnails, preview, right-click menu, trash), swapped in through
+`ExplorerState` in `src/app/dual.rs`. This replaces the small pane of §4 and the §1 non-goals about those
+features. New folder is one click and creates `Untitled Folder`. · **Last updated:** 2026-11-29
 
 ---
 

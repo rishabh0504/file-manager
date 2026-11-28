@@ -25,6 +25,8 @@ pub struct Settings {
     pub io_profile: IoProfile,
     /// Also match photos/videos that differ only in metadata. Older files lack it: default on.
     pub match_media_payload: bool,
+    /// Sidebar collapsed to icons.
+    pub nav_collapsed: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             skip_logs_and_locks: false,
             io_profile: IoProfile::Auto,
             match_media_payload: true,
+            nav_collapsed: false,
         }
     }
 }

@@ -61,8 +61,7 @@ pub fn status_bar(app: &mut SortwiseApp, ui: &mut egui::Ui) {
 /// Where the user is, or what the scan is doing.
 fn left_text(app: &SortwiseApp) -> String {
     match app.mode {
-        AppMode::Explorer => app.explorer_dir.display().to_string(),
-        AppMode::DualPane => "Dual pane".into(),
+        AppMode::Explorer | AppMode::DualPane => app.explorer_dir.display().to_string(),
         AppMode::Dedupe | AppMode::CompareSourceDest => match app.view {
             AppView::Scanning => "Scanning…".into(),
             AppView::Results => "Duplicate results".into(),
@@ -86,7 +85,7 @@ fn left_text(app: &SortwiseApp) -> String {
 /// Item and selection counts for the current screen. Empty when there is nothing to count.
 fn middle_text(app: &SortwiseApp) -> String {
     match app.mode {
-        AppMode::Explorer => {
+        AppMode::Explorer | AppMode::DualPane => {
             let total = app.explorer_entries.len();
             let folders = app.explorer_entries.iter().filter(|e| e.is_dir).count();
             let selected = app.explorer_entries.iter().filter(|e| app.explorer_multi.contains(&e.path)).count();
@@ -107,10 +106,6 @@ fn middle_text(app: &SortwiseApp) -> String {
         AppMode::ArchiveFiles => {
             let selected = app.archive_files_selected.len();
             if selected > 0 { format!("{selected} selected") } else { String::new() }
-        }
-        AppMode::DualPane => {
-            let ticked: usize = app.dual.panes.iter().map(|p| p.checked.len()).sum();
-            if ticked > 0 { format!("{ticked} ticked") } else { String::new() }
         }
         AppMode::AllFiles => {
             let checked = app.explorer_files_checked.len();

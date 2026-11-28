@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 mod dual;
 mod explorer;
+mod focus;
 mod files;
 mod fs_ops;
 mod pane_move;
@@ -30,18 +31,26 @@ mod ui_loop;
 mod tests;
 
 pub use dual::DualState;
+pub use focus::ListFocus;
 pub use types::*;
-pub(crate) use explorer::{list_dir, sort_entries};
 pub(crate) use fs_ops::*;
 
 pub struct SortwiseApp {
     pub mode: AppMode,
     /// Two-pane view: listings, ticks and the running move.
     pub dual: DualState,
+    /// Sidebar shown as an icon rail by choice. Saved between runs.
+    pub nav_collapsed: bool,
     // ---- Explorer state ----
     pub explorer_dir: PathBuf,
     pub explorer_entries: Vec<ExplorerEntry>,
     pub explorer_loaded_dir: Option<PathBuf>,
+    /// Row to return to in the Explorer, folder modal and All files lists.
+    pub explorer_focus: ListFocus,
+    pub modal_focus: ListFocus,
+    pub files_focus: ListFocus,
+    /// File the preview was opened on; closing on another one scrolls to it.
+    pub preview_opened: Option<PathBuf>,
     pub explorer_back: Vec<PathBuf>,
     pub explorer_fwd: Vec<PathBuf>,
     pub explorer_selected: Option<usize>,
@@ -293,9 +302,14 @@ impl Default for SortwiseApp {
         Self {
             mode: AppMode::default(),
             dual: DualState::default(),
+            nav_collapsed: false,
             explorer_dir: home,
             explorer_entries: Vec::new(),
             explorer_loaded_dir: None,
+            explorer_focus: ListFocus::default(),
+            modal_focus: ListFocus::default(),
+            files_focus: ListFocus::default(),
+            preview_opened: None,
             explorer_back: Vec::new(),
             explorer_fwd: Vec::new(),
             explorer_selected: None,

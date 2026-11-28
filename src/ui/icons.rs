@@ -24,6 +24,8 @@ impl Icons {
     pub const MOVE: &'static str = ph::ARROW_RIGHT;
     pub const COMPARE: &'static str = ph::ARROWS_LEFT_RIGHT;
     pub const COLUMNS: &'static str = ph::COLUMNS;
+    pub const COLLAPSE_NAV: &'static str = ph::CARET_DOUBLE_LEFT;
+    pub const EXPAND_NAV: &'static str = ph::CARET_DOUBLE_RIGHT;
 
     // Sorting and views
     pub const SORT_ASC: &'static str = ph::CARET_UP;
