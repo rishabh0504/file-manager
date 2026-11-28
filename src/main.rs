@@ -18,7 +18,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    // Visual review aid: `--snapshot <out.png> [results|scan|explorer|staging|queues|empty|archives|compare|twins|dual]`.
+    // Visual review aid: `--snapshot <out.png> [results|scan|explorer|staging|queues|empty|archives|compare|twins|dual|dual-grid|dual-player]`.
     let snapshot = args.iter().position(|a| a == "--snapshot").and_then(|i| {
         let path = PathBuf::from(args.get(i + 1)?);
         let screen = args.get(i + 2).cloned().unwrap_or_else(|| "results".into());
@@ -93,15 +93,23 @@ fn prepare_screen(app: &mut SortwiseApp, screen: &str) {
         "explorer" => {
             app.mode = app::AppMode::Explorer;
         }
-        "dual" => {
+        "dual" | "dual-grid" | "dual-player" => {
             let _ = demo_result(4); // makes the demo files exist
-            let library = std::env::temp_dir().join("sfm_demo_library");
+            let photos = std::env::temp_dir().join("sfm_demo_library").join("Photos");
             app.mode = app::AppMode::DualPane;
-            app.explorer_dir = library.join("Photos");
+            app.explorer_dir = photos.clone();
+            if screen == "dual-grid" {
+                app.explorer_view_mode = app::ExplorerViewMode::Grid;
+            }
             app.dual_ensure_loaded();
-            app.dual_navigate(1, library);
-            app.dual_toggle(0, 0, false);
-            app.dual_toggle(0, 2, true);
+            app.dual_navigate(1, photos.clone());
+            app.dual_toggle(0, 1, false);
+            app.dual_toggle(0, 3, true);
+            if screen == "dual-player" {
+                app.dual.active = 1;
+                app.bring_live(2);
+                app.explorer_open_preview(photos.join("IMG_1001.jpg"));
+            }
         }
         "files" => {
             let _ = demo_result(4); // makes the demo files exist
@@ -468,6 +476,190 @@ mod gui_tests {
         run(&mut app);
         assert!(app.extract_banner.is_none(), "navigating away dismisses the banner");
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Draws 200 folders, enters one far down, goes up, and checks it is on screen again.
+    #[test]
+    fn going_up_scrolls_back_to_the_folder_in_every_layout() {
+        use crate::app::{ExplorerViewMode as View, SortwiseApp};
+        let base = std::env::temp_dir().join(format!("sfm_focus_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for i in 0..200 {
+            std::fs::create_dir_all(base.join(format!("d{i:03}")).join("child")).unwrap();
+        }
+        let target = base.join("d150");
+
+        let shows = |app: &mut SortwiseApp, ctx: &egui::Context, dual: bool| {
+            let mut texts = String::new();
+            for frame in 0..40 {
+                let input = RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+                    time: Some(frame as f64 * 0.1),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if dual {
+                            crate::ui::dual_panel::dual_panel(app, ui);
+                        } else {
+                            crate::ui::explorer_main_panel(app, ui);
+                        }
+                    });
+                });
+                texts.clear();
+                for clipped in out.shapes {
+                    if let egui::Shape::Text(t) = clipped.shape {
+                        if clipped.clip_rect.intersects(t.visual_bounding_rect()) {
+                            texts.push_str(t.galley.text());
+                            texts.push('\n');
+                        }
+                    }
+                }
+            }
+            texts.contains("d150")
+        };
+
+        for (view, grouped) in [(View::List, false), (View::List, true), (View::Grid, false), (View::Grid, true), (View::Folders, false)] {
+            let ctx = egui::Context::default();
+            let mut app = SortwiseApp::default();
+            app.explorer_dir = base.clone();
+            app.explorer_view_mode = view;
+            app.explorer_group_by_kind = grouped;
+            assert!(!shows(&mut app, &ctx, false), "{view:?} {grouped}: starts above the target");
+            app.explorer_navigate(target.clone());
+            shows(&mut app, &ctx, false);
+            app.explorer_go_up();
+            assert!(shows(&mut app, &ctx, false), "{view:?} {grouped}: target not visible after going up");
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = SortwiseApp::default();
+        app.explorer_dir = base.clone();
+        app.dual_ensure_loaded();
+        app.dual_navigate(1, base.join("d000"));
+        assert!(!shows(&mut app, &ctx, true));
+        app.dual_navigate(0, target.clone());
+        shows(&mut app, &ctx, true);
+        app.dual_up(0);
+        // The left header showed the folder name only while inside it, so this is the list row.
+        assert!(shows(&mut app, &ctx, true), "dual pane: target not visible after going up");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A click on a file name in either pane opens the preview on that pane's file.
+    #[test]
+    fn dual_panes_open_the_preview_and_it_follows_the_clicked_pane() {
+        use crate::app::{AppMode, SortwiseApp};
+        use eframe::egui::{Event, Pos2, Rect};
+        let base = std::env::temp_dir().join(format!("sfm_dualview_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for (dir, name) in [("l", "left.jpg"), ("r", "right.jpg")] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+            std::fs::write(base.join(dir).join(name), b"x").unwrap();
+        }
+        for (side, name) in [(0usize, "left.jpg"), (1, "right.jpg")] {
+            let ctx = egui::Context::default();
+            let mut app = SortwiseApp::default();
+            app.mode = AppMode::DualPane;
+            app.explorer_dir = base.join("l");
+            app.dual_ensure_loaded();
+            app.dual_navigate(1, base.join("r"));
+            let run = |app: &mut SortwiseApp, events: Vec<Event>| {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1100.0, 700.0))),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| crate::ui::dual_panel::dual_panel(app, ui));
+                })
+            };
+            run(&mut app, vec![]);
+            let out = run(&mut app, vec![]);
+            // Where the file name is drawn, below the breadcrumb.
+            let at = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == name => Some(t.visual_bounding_rect().center()),
+                    _ => None,
+                })
+                .expect("file row is drawn");
+            run(&mut app, vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                run(&mut app, vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::default() }]);
+            }
+            run(&mut app, vec![]);
+            assert!(app.explorer_preview_open, "pane {side}: preview opens");
+            assert_eq!(app.explorer_preview_path, Some(base.join(if side == 0 { "l" } else { "r" }).join(name)));
+            assert_eq!(app.dual.active, side);
+            assert_eq!(app.explorer_dir, base.join(if side == 0 { "l" } else { "r" }), "preview slides come from that pane");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Clicks the real tick box of one entry in each pane view and checks only it is ticked.
+    #[test]
+    fn dual_tick_boxes_take_clicks_in_every_view() {
+        use crate::app::{AppMode, ExplorerViewMode as View, SortwiseApp};
+        use eframe::egui::{Event, Pos2, Rect};
+        let base = std::env::temp_dir().join(format!("sfm_ticks_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("folder_a")).unwrap();
+        std::fs::create_dir_all(base.join("other")).unwrap();
+
+        for view in [View::List, View::Grid, View::Folders] {
+            let ctx = egui::Context::default();
+            let mut app = SortwiseApp::default();
+            app.mode = AppMode::DualPane;
+            app.explorer_dir = base.clone();
+            app.explorer_view_mode = view;
+            app.dual_ensure_loaded();
+            app.dual_navigate(1, base.join("other"));
+
+            let run = |app: &mut SortwiseApp, events: Vec<Event>| {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1100.0, 700.0))),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| crate::ui::dual_panel::dual_panel(app, ui));
+                })
+            };
+            run(&mut app, vec![]);
+            run(&mut app, vec![]);
+
+            // Sweep the left pane until a click ticks something, without leaving the folder.
+            let mut ticked = Vec::new();
+            'sweep: for y in (90..330).step_by(6) {
+                for x in (14..540).step_by(8) {
+                    let at = Pos2::new(x as f32, y as f32);
+                    let probe = run(&mut app, vec![Event::PointerMoved(at)]);
+                    // Only press where a small square (a tick box) is drawn under the pointer.
+                    let on_box = probe.shapes.iter().any(|s| match &s.shape {
+                        egui::Shape::Rect(r) => r.rect.contains(at) && r.rect.width() < 22.0 && r.rect.width() > 8.0
+                            && (r.rect.width() - r.rect.height()).abs() < 2.0 && y > 130,
+                        _ => false,
+                    });
+                    if !on_box {
+                        continue;
+                    }
+                    for pressed in [true, false] {
+                        run(&mut app, vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::default() }]);
+                    }
+                    run(&mut app, vec![]);
+                    ticked = app.dual_ticked(0);
+                    if !ticked.is_empty() {
+                        break 'sweep;
+                    }
+                }
+            }
+            assert_eq!(app.dual_dir(0), base, "{view:?}: ticking must not open the folder");
+            assert_eq!(ticked.len(), 1, "{view:?}: a tick box click ticks one entry");
+            assert!(app.dual_ticked(1).is_empty(), "{view:?}: the other pane is untouched");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

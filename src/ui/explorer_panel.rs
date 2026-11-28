@@ -5,6 +5,8 @@ use crate::app::{
     ExplorerEntry, ExplorerSortKey, ExplorerTypeFilter, ExplorerViewMode, PendingAction,
     SortwiseApp,
 };
+use crate::app::AppMode;
+use crate::ui::list_focus;
 use crate::ui::preview::{format_bytes, open_in_default_app, reveal_in_folder};
 use crate::ui::style::{danger_button, muted, primary_button, secondary_button};
 use eframe::egui::{
@@ -228,10 +230,16 @@ pub fn explorer_main_panel(app: &mut SortwiseApp, ui: &mut egui::Ui) {
     extract_banner_ui(app, ui);
 
     // Footer-first: reserve the bottom strips, then give the table the remaining height.
-    let selection_h = if selected_entries(app).is_empty() { 0.0 } else { 48.0 };
+    let selection_h = match (selected_entries(app).is_empty(), ui.available_width() < 400.0) {
+        (true, _) => 0.0,
+        (false, false) => 48.0,
+        (false, true) => 84.0, // the buttons wrap onto a second line
+    };
     // 40 px: column header row plus frame padding, so the table never pushes the strips off-screen.
     let footer_h = 30.0 + selection_h + 40.0;
-    let table_h = (ui.available_height() - footer_h).max(160.0);
+    // Panes of the Dual pane view are shorter, so they may shrink further.
+    let min_h = if app.mode == AppMode::DualPane { 90.0 } else { 160.0 };
+    let table_h = (ui.available_height() - footer_h).max(min_h);
     file_table(app, ui, &mut act, table_h);
 
     selection_bar(app, ui, &mut act);
@@ -344,12 +352,12 @@ fn icon_nav(ui: &mut egui::Ui, enabled: bool, icon: &str, tip: &str) -> bool {
     .clicked()
 }
 
-/// One row: navigation, breadcrumb (fills the middle), then search, view, sort and filter, new folder.
+/// Navigation, breadcrumb (fills the middle), search, view, sort and filter, new folder.
+/// One row; a narrow panel (a dual pane, a small window) puts the tools on a second row.
 fn toolbar(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>) {
+    let two_rows = ui.available_width() < 640.0;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        // Icon buttons: the app-wide padding would make each one too wide.
-        ui.spacing_mut().button_padding = egui::vec2(6.0, 4.0);
+        compact_buttons(ui);
         let can_back = !app.explorer_back.is_empty();
         let can_fwd = !app.explorer_fwd.is_empty();
         let can_up = app.explorer_dir.parent().is_some();
@@ -368,38 +376,24 @@ fn toolbar(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>) {
 
         // Search shrinks with the window; the breadcrumb keeps the rest.
         let search_w = (ui.available_width() * 0.22).clamp(110.0, 200.0);
-        let crumb_w = (ui.available_width() - TOOLBAR_FIXED_RIGHT_W - search_w).max(120.0);
+        let reserved = if two_rows { 0.0 } else { TOOLBAR_FIXED_RIGHT_W + search_w };
+        let crumb_w = (ui.available_width() - reserved).max(80.0);
         ui.allocate_ui_with_layout(
             egui::vec2(crumb_w, TOOLBAR_H),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| breadcrumb_bar(app, ui, act),
         );
-
-        // Right-to-left: the first control added sits at the far right.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(Icons::NEW_FOLDER).size(16.0).color(crate::ui::style::pal().text))
-                        .frame(false)
-                        .min_size(egui::vec2(crate::ui::style::H_CONTROL, crate::ui::style::H_CONTROL)),
-                )
-                .on_hover_text("New folder")
-                .clicked()
-            {
-                *act = Some(Act::NewFolder);
-            }
-            sort_filter_menu(app, ui);
-            view_toggle(app, ui);
-            ui.add_space(6.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut app.explorer_filter)
-                    .hint_text(format!("{}  Search", Icons::SEARCH))
-                    .margin(egui::Margin::symmetric(8.0, 6.0))
-                    .desired_width(search_w),
-            )
-            .on_hover_text("Searches this folder and every folder inside it");
-        });
+        if !two_rows {
+            toolbar_tools(app, ui, act, search_w);
+        }
     });
+    if two_rows {
+        ui.horizontal(|ui| {
+            compact_buttons(ui);
+            let search_w = (ui.available_width() - TOOLBAR_FIXED_RIGHT_W).max(60.0);
+            toolbar_tools(app, ui, act, search_w);
+        });
+    }
 
     // Recursive-search status: shown on its own line only while a search is running or has results.
     if app.explorer_searching || app.explorer_search_pending || app.explorer_is_recursive_search {
@@ -427,6 +421,39 @@ fn toolbar(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>) {
         ui.add_space(4.0);
         search_selection_bar(app, ui);
     }
+}
+
+fn compact_buttons(ui: &mut egui::Ui) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    // Icon buttons: the app-wide padding would make each one too wide.
+    ui.spacing_mut().button_padding = egui::vec2(6.0, 4.0);
+}
+
+fn toolbar_tools(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, search_w: f32) {
+    // Right-to-left: the first control added sits at the far right.
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if app.mode != AppMode::DualPane && ui
+            .add(
+                egui::Button::new(RichText::new(Icons::NEW_FOLDER).size(16.0).color(crate::ui::style::pal().text))
+                    .frame(false)
+                    .min_size(egui::vec2(crate::ui::style::H_CONTROL, crate::ui::style::H_CONTROL)),
+            )
+            .on_hover_text("New folder")
+            .clicked()
+        {
+            *act = Some(Act::NewFolder);
+        }
+        sort_filter_menu(app, ui);
+        view_toggle(app, ui);
+        ui.add_space(6.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut app.explorer_filter)
+                .hint_text(format!("{}  Search", Icons::SEARCH))
+                .margin(egui::Margin::symmetric(8.0, 6.0))
+                .desired_width(search_w),
+        )
+        .on_hover_text("Searches this folder and every folder inside it");
+    });
 }
 
 /// Sort field and direction, file-type filter and grouping, in one menu.
@@ -527,6 +554,7 @@ fn breadcrumb_bar(app: &SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>) {
                 .auto_shrink([false, true])
                 .max_width(ui.available_width())
                 .id_salt("breadcrumb_scroll")
+                .stick_to_right(true)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.set_min_height(26.0);
@@ -569,7 +597,7 @@ fn breadcrumb_bar(app: &SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>) {
 }
 
 /// Entry indices that pass the name and type filters, in display order.
-fn visible_indices(app: &SortwiseApp) -> Vec<usize> {
+pub(crate) fn visible_indices(app: &SortwiseApp) -> Vec<usize> {
     let filter = app.explorer_filter.trim().to_lowercase();
     let type_filter = app.explorer_type_filter;
     // When in recursive-search mode, explorer_entries already holds globally-filtered
@@ -596,6 +624,10 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
         return;
     }
     let visible: Vec<usize> = visible_indices(app);
+    // Wait for the new folder's listing before scrolling in it.
+    let scroll_now = app.explorer_loaded_dir.as_ref() == Some(&app.explorer_dir) && app.explorer_focus.take_scroll();
+    let focus = app.explorer_focus.path.clone();
+    let focus_idx = focus.and_then(|p| app.explorer_entries.iter().position(|e| e.path == p));
 
     let key = app.explorer_sort_key;
     let asc = app.explorer_sort_asc;
@@ -625,6 +657,9 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                     .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            if app.mode == AppMode::DualPane || app.explorer_is_recursive_search {
+                                ui.add_space(TICK_W);
+                            }
                             let tw = table_widths(ui.available_width());
                             if header(ui, &format!("Name{}", arrow(ExplorerSortKey::Name)), tw[0]) {
                                 *act = Some(Act::Sort(ExplorerSortKey::Name));
@@ -683,12 +718,16 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                             rows.push(DisplayRow::Item(idx));
                         }
                     }
-                    ScrollArea::vertical()
+                    let mut area = ScrollArea::vertical()
                         .max_height(table_h)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                        .id_salt("explorer_files")
-                        .show_rows(ui, LIST_ROW_H, rows.len(), |ui, row_range| {
+                        .id_salt("explorer_files");
+                    if scroll_now {
+                        let row = rows.iter().position(|r| matches!(r, DisplayRow::Item(i) if Some(*i) == focus_idx));
+                        area = area.vertical_scroll_offset(list_focus::row_offset(ui, row, rows.len(), LIST_ROW_H, table_h));
+                    }
+                    area.show_rows(ui, LIST_ROW_H, rows.len(), |ui, row_range| {
                             for r in row_range {
                                 match &rows[r] {
                                     DisplayRow::Header(label, count) => group_header(ui, label, *count),
@@ -697,12 +736,16 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                             }
                         });
                 } else {
-                    ScrollArea::vertical()
+                    let mut area = ScrollArea::vertical()
                         .max_height(table_h)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                        .id_salt("explorer_files")
-                        .show_rows(ui, LIST_ROW_H, visible.len(), |ui, row_range| {
+                        .id_salt("explorer_files");
+                    if scroll_now {
+                        let row = visible.iter().position(|&i| Some(i) == focus_idx);
+                        area = area.vertical_scroll_offset(list_focus::row_offset(ui, row, visible.len(), LIST_ROW_H, table_h));
+                    }
+                    area.show_rows(ui, LIST_ROW_H, visible.len(), |ui, row_range| {
                             for r in row_range {
                                 row_ui(app, ui, visible[r], act);
                             }
@@ -716,17 +759,22 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                 let avail = ui.available_width() - 24.0;
                 let cols = (((avail + GAP) / (TILE_W + GAP)).floor() as usize).clamp(1, 8);
                 let tile_w = ((avail - GAP * (cols as f32 - 1.0)) / cols as f32).max(96.0);
+                let tile_w = if cols == 1 { tile_w.min(180.0) } else { tile_w };
                 let spacing_x = GAP;
                 const GRID_ROW_H: f32 = TILE_H + 12.0;
 
                 if !app.explorer_group_by_kind {
                     let total_grid_rows = visible.len().div_ceil(cols);
-                    ScrollArea::vertical()
+                    let mut area = ScrollArea::vertical()
                         .max_height(table_h)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                        .id_salt("explorer_files")
-                        .show_rows(ui, GRID_ROW_H, total_grid_rows, |ui, row_range| {
+                        .id_salt("explorer_files");
+                    if scroll_now {
+                        let row = visible.iter().position(|&i| Some(i) == focus_idx).map(|n| n / cols);
+                        area = area.vertical_scroll_offset(list_focus::row_offset(ui, row, total_grid_rows, GRID_ROW_H, table_h));
+                    }
+                    area.show_rows(ui, GRID_ROW_H, total_grid_rows, |ui, row_range| {
                             for r in row_range {
                                 let start = r * cols;
                                 let end = (start + cols).min(visible.len());
@@ -745,12 +793,15 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                         });
                 } else {
                     // Grouped Grid View with viewport culling
-                    ScrollArea::vertical()
+                    let mut area = ScrollArea::vertical()
                         .max_height(table_h)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                        .id_salt("explorer_files")
-                        .show(ui, |ui| {
+                        .id_salt("explorer_files");
+                    if scroll_now {
+                        area = area.vertical_scroll_offset(0.0);
+                    }
+                    area.show(ui, |ui| {
                             let clip = ui.clip_rect();
                             for (cat, label) in CAT_ORDER {
                                 let group: Vec<usize> = visible
@@ -764,6 +815,9 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                                 group_header(ui, label, group.len());
                                 ui.add_space(8.0);
                                 for chunk in group.chunks(cols) {
+                                    if scroll_now && focus_idx.is_some_and(|i| chunk.contains(&i)) {
+                                        list_focus::scroll_to_next(ui, GRID_ROW_H);
+                                    }
                                     let cursor_y = ui.cursor().top();
                                     if cursor_y + GRID_ROW_H < clip.top() || cursor_y > clip.bottom() {
                                         ui.allocate_space(egui::vec2(ui.available_width(), GRID_ROW_H));
@@ -812,6 +866,7 @@ fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Optio
     // would take them and the dropdown would never open.
     let (tile_rect, _) = ui.allocate_exact_size(egui::vec2(tile_w, TILE_H), egui::Sense::hover());
     let resp = ui.interact(tile_rect, ui.id().with(("explorer_tile", idx)), egui::Sense::click());
+    let focused = app.explorer_focus.is(&e.path);
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tile_rect), |ui| {
     egui::Frame::none()
         .fill(fill)
@@ -821,21 +876,10 @@ fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Optio
             ui.set_width(tile_w);
             ui.set_height(TILE_H);
             ui.vertical(|ui| {
-                if app.explorer_is_recursive_search {
+                if app.explorer_is_recursive_search || app.mode == AppMode::DualPane {
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
-                        let mut is_on = app.explorer_search_checked.contains(&e.path);
-                        let cb = ui.checkbox(&mut is_on, "");
-                        if cb.changed() {
-                            if is_on {
-                                app.explorer_search_checked.insert(e.path.clone());
-                            } else {
-                                app.explorer_search_checked.remove(&e.path);
-                            }
-                            checkbox_clicked = true;
-                        } else if cb.clicked() {
-                            checkbox_clicked = true;
-                        }
+                        checkbox_clicked = tick_box(app, ui, idx, &e.path, act);
                     });
                 }
                 ui.allocate_ui(egui::vec2(tile_w, TILE_PREVIEW_H), |ui| {
@@ -880,6 +924,9 @@ fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Optio
     // Belt and braces: a click on the dropdown never also opens the file.
     let on_picker = picker_rect
         .is_some_and(|r| ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| r.contains(p)));
+    if focused {
+        list_focus::outline(ui, tile_rect);
+    }
     if !checkbox_clicked && !on_picker {
         item_interactions(&resp, idx, &e, staged, act);
     }
@@ -1030,6 +1077,29 @@ fn group_header(ui: &mut egui::Ui, label: &str, count: usize) {
         });
 }
 
+/// Width reserved at the start of a list row for its tick box.
+const TICK_W: f32 = 28.0;
+
+/// Tick box of a search result or a dual-pane row. Returns true when it was used.
+fn tick_box(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, path: &std::path::Path, act: &mut Option<Act>) -> bool {
+    let search = app.explorer_is_recursive_search;
+    let ticks = if search { &app.explorer_search_checked } else { &app.explorer_multi };
+    let mut on = ticks.contains(path);
+    let resp = ui.checkbox(&mut on, "");
+    if resp.changed() {
+        if !search {
+            // Goes through selection so Shift-click ticks a range.
+            let range = ui.input(|i| i.modifiers.shift);
+            *act = Some(Act::SelectClick { idx, range });
+        } else if on {
+            app.explorer_search_checked.insert(path.to_path_buf());
+        } else {
+            app.explorer_search_checked.remove(path);
+        }
+    }
+    resp.clicked() || resp.changed()
+}
+
 fn row_ui(
     app: &mut SortwiseApp,
     ui: &mut egui::Ui,
@@ -1060,7 +1130,7 @@ fn row_ui(
         None
     };
 
-    let mut checkbox_clicked = false;
+    let has_ticks = app.explorer_is_recursive_search || app.mode == AppMode::DualPane;
     let resp = egui::Frame::none()
         .fill(fill)
         .rounding(egui::Rounding::same(crate::ui::style::R_SM))
@@ -1068,19 +1138,8 @@ fn row_ui(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                if app.explorer_is_recursive_search {
-                    let mut is_on = app.explorer_search_checked.contains(&e.path);
-                    let cb = ui.checkbox(&mut is_on, "");
-                    if cb.changed() {
-                        if is_on {
-                            app.explorer_search_checked.insert(e.path.clone());
-                        } else {
-                            app.explorer_search_checked.remove(&e.path);
-                        }
-                        checkbox_clicked = true;
-                    } else if cb.clicked() {
-                        checkbox_clicked = true;
-                    }
+                if has_ticks {
+                    ui.add_space(TICK_W);
                 }
                 let tw = table_widths(ui.available_width());
                 column(ui, tw[0], |ui| {
@@ -1117,8 +1176,16 @@ fn row_ui(
         .response
         .interact(egui::Sense::click());
 
-    if !checkbox_clicked {
-        item_interactions(&resp, idx, &e, staged, act);
+    if app.explorer_focus.is(&e.path) {
+        list_focus::outline(ui, resp.rect);
+    }
+    item_interactions(&resp, idx, &e, staged, act);
+    if has_ticks {
+        let at = egui::Rect::from_min_size(
+            egui::pos2(resp.rect.left() + 8.0, resp.rect.center().y - 10.0),
+            egui::vec2(TICK_W, 20.0),
+        );
+        tick_box(app, &mut ui.new_child(egui::UiBuilder::new().max_rect(at)), idx, &e.path, act);
     }
 }
 
@@ -1212,7 +1279,7 @@ fn selection_bar(app: &SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>) {
             .rounding(egui::Rounding::same(7.0))
             .inner_margin(egui::Margin::symmetric(12.0, 6.0))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!("{} selected", selected.len()))
                             .strong()
@@ -2969,7 +3036,10 @@ fn extract_banner_ui(app: &mut SortwiseApp, ui: &mut egui::Ui) {
     };
     // Dismissed on navigation: the banner belongs to the folder it was shown in.
     if app.explorer_dir != banner.dir {
-        app.extract_banner = None;
+        // The other pane of the Dual pane view is a different folder: leave the banner for its pane.
+        if app.mode != AppMode::DualPane {
+            app.extract_banner = None;
+        }
         return;
     }
     let name = banner.zip.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -3031,7 +3101,7 @@ fn selected_entries(app: &SortwiseApp) -> Vec<(PathBuf, bool, u64)> {
 }
 
 /// Ctrl/Cmd-click toggles one entry; Shift-click selects the range from the anchor.
-fn select_click(app: &mut SortwiseApp, idx: usize, range: bool) {
+pub(crate) fn select_click(app: &mut SortwiseApp, idx: usize, range: bool) {
     let Some(entry) = app.explorer_entries.get(idx) else {
         return;
     };
@@ -3070,6 +3140,7 @@ pub(crate) fn queue_trash(app: &mut SortwiseApp, items: Vec<(PathBuf, u64)>) {
 
 /// Runs after an Explorer trash is confirmed: report the result, clear the selection, reload.
 pub(crate) fn explorer_after_trash(app: &mut SortwiseApp) {
+    app.dual_invalidate();
     app.explorer_status = app.apply_message.take().or_else(|| app.apply_errors.take());
     app.apply_errors = None;
     app.explorer_multi.clear();
@@ -3088,12 +3159,17 @@ pub(crate) fn explorer_after_trash(app: &mut SortwiseApp) {
 fn apply_action(app: &mut SortwiseApp, act: Option<Act>) {
     let Some(act) = act else { return };
     // A plain open or preview starts a fresh selection.
-    if matches!(act, Act::Preview(_) | Act::OpenDefault(_) | Act::Nav(_)) {
+    // In the Dual pane ticks survive a preview: looking at a file must not untick the rest.
+    let opens = matches!(act, Act::Preview(_) | Act::OpenDefault(_)) && app.mode != AppMode::DualPane;
+    if opens || matches!(act, Act::Nav(_)) {
         app.explorer_multi.clear();
         app.explorer_anchor = None;
     }
     match act {
-        Act::SelectClick { idx, range } => select_click(app, idx, range),
+        Act::SelectClick { idx, range } => {
+            app.explorer_focus.path = None;
+            select_click(app, idx, range)
+        }
         Act::ClearSelection => {
             app.explorer_multi.clear();
             app.explorer_anchor = None;

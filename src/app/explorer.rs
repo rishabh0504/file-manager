@@ -10,6 +10,7 @@ impl SortwiseApp {
         self.explorer_close_preview();
         self.explorer_back.push(self.explorer_dir.clone());
         self.explorer_fwd.clear();
+        self.explorer_focus.moved(&self.explorer_dir, &path);
         self.explorer_dir = path;
         self.explorer_selected = None;
         self.explorer_multi.clear();
@@ -24,6 +25,7 @@ impl SortwiseApp {
             self.explorer_cancel_search();
             self.explorer_close_preview();
             self.explorer_fwd.push(self.explorer_dir.clone());
+            self.explorer_focus.moved(&self.explorer_dir, &prev);
             self.explorer_dir = prev;
             self.explorer_selected = None;
         self.explorer_multi.clear();
@@ -39,6 +41,7 @@ impl SortwiseApp {
             self.explorer_cancel_search();
             self.explorer_close_preview();
             self.explorer_back.push(self.explorer_dir.clone());
+            self.explorer_focus.moved(&self.explorer_dir, &next);
             self.explorer_dir = next;
             self.explorer_selected = None;
         self.explorer_multi.clear();
@@ -57,6 +60,7 @@ impl SortwiseApp {
 
     /// Stop any open preview/player cleanly without dropping the MPV render context.
     pub fn explorer_close_preview(&mut self) {
+        self.follow_preview();
         self.files_preview_active = false;
         self.explorer_preview_open = false;
         self.explorer_preview_path = None;
@@ -406,19 +410,26 @@ impl SortwiseApp {
     /// Create a uniquely-named new folder in the current directory.
     pub fn explorer_new_folder(&mut self) {
         let base = self.explorer_dir.clone();
-        let mut target = base.join("New Folder");
-        let mut n = 2;
-        while target.exists() {
-            target = base.join(format!("New Folder {n}"));
-            n += 1;
-        }
-        match std::fs::create_dir(&target) {
+        let mut target = base.join("Untitled Folder");
+        let mut n = 2u32;
+        // `create_dir` fails on anything that exists, so nothing is ever reused.
+        let result = loop {
+            match std::fs::create_dir(&target) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    target = base.join(format!("Untitled Folder {n}"));
+                    n += 1;
+                }
+                other => break other,
+            }
+        };
+        match result {
             Ok(()) => {
                 self.explorer_status = Some(format!(
                     "Created {}",
                     target.file_name().unwrap_or_default().to_string_lossy()
                 ));
                 self.explorer_reload();
+                self.explorer_focus.show(target);
             }
             Err(e) => self.explorer_status = Some(format!("Could not create folder: {e}")),
         }
@@ -477,6 +488,7 @@ impl SortwiseApp {
                 self.explorer_status = Some(format!("Extract failed: {e}"));
             }
         }
+        self.dual_invalidate();
         self.explorer_reload();
     }
 }
@@ -511,7 +523,7 @@ fn run_unzip(zip: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// Entries of one folder, without system junk. `show_hidden` includes dot names.
-pub(crate) fn list_dir(dir: &Path, show_hidden: bool) -> std::io::Result<Vec<ExplorerEntry>> {
+fn list_dir(dir: &Path, show_hidden: bool) -> std::io::Result<Vec<ExplorerEntry>> {
     let mut entries = Vec::new();
     for e in std::fs::read_dir(dir)?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
@@ -528,7 +540,7 @@ pub(crate) fn list_dir(dir: &Path, show_hidden: bool) -> std::io::Result<Vec<Exp
 }
 
 /// Folders first, then by `key`.
-pub(crate) fn sort_entries(entries: &mut [ExplorerEntry], key: ExplorerSortKey, asc: bool) {
+fn sort_entries(entries: &mut [ExplorerEntry], key: ExplorerSortKey, asc: bool) {
     entries.sort_by(|a, b| {
         // Folders always group before files.
         if a.is_dir != b.is_dir {

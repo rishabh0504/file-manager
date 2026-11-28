@@ -1,6 +1,7 @@
 pub mod confirm_dialog;
 pub mod dual_panel;
 pub mod icons;
+pub mod list_focus;
 pub mod modal;
 pub mod explorer_panel;
 #[cfg(feature = "mpv")]

@@ -86,7 +86,7 @@ fn group_label(ui: &mut egui::Ui, text: &str, rail: bool) {
 
 /// Left navigation: brand, the six modes grouped, then Places in Explorer.
 /// Each mode keeps exactly the side effects the old header tabs had.
-pub fn nav(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool) {
+pub fn nav(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool, forced_rail: bool) {
     ui.spacing_mut().item_spacing.y = 2.0;
 
     // Brand
@@ -115,6 +115,18 @@ pub fn nav(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool) {
     });
     ui.add_space(6.0);
 
+    // A narrow window forces the icon rail, so there is nothing to toggle then.
+    if !forced_rail {
+        let (icon, label, tip) = if app.nav_collapsed {
+            (Icons::EXPAND_NAV, "Expand", "Expand sidebar")
+        } else {
+            (Icons::COLLAPSE_NAV, "Collapse sidebar", "Collapse sidebar to icons")
+        };
+        if nav_item(ui, icon, label, false, rail, tip) {
+            app.nav_collapsed = !app.nav_collapsed;
+        }
+    }
+
     let mode = app.mode;
 
     group_label(ui, "Browse", rail);
@@ -132,9 +144,7 @@ pub fn nav(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool) {
     if nav_item(ui, Icons::COLUMNS, "Dual pane", mode == AppMode::DualPane, rail, "Two folders side by side; move between them") {
         app.mode = AppMode::DualPane;
         // Files may have changed elsewhere since the panes were last listed.
-        for pane in &mut app.dual.panes {
-            pane.loaded = false;
-        }
+        app.dual_invalidate();
     }
 
     group_label(ui, "Clean up", rail);
@@ -155,7 +165,7 @@ pub fn nav(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool) {
         app.view = AppView::Scan;
     }
 
-    if app.mode == AppMode::Explorer {
+    if matches!(app.mode, AppMode::Explorer | AppMode::DualPane) {
         group_label(ui, "", true);
         egui::ScrollArea::vertical()
             .id_salt("nav_places")
@@ -173,7 +183,7 @@ pub fn toolbar(app: &mut SortwiseApp, ui: &mut egui::Ui) {
     ui.horizontal_centered(|ui| {
         ui.label(RichText::new(page_title(mode, app.view)).strong().size(16.0).color(pal().text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if matches!(mode, AppMode::Explorer | AppMode::AllFiles) {
+            if matches!(mode, AppMode::Explorer | AppMode::AllFiles | AppMode::DualPane) {
                 staging_button(app, ui);
             }
         });
