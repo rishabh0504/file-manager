@@ -29,6 +29,8 @@ pub enum AppMode {
     ArchiveFiles,
     /// Header "Files" tab: flat recursive list of every file under `files_view_dir`.
     AllFiles,
+    /// Two folders side by side, with moves between them.
+    DualPane,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

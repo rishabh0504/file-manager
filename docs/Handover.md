@@ -1,7 +1,7 @@
 # Handover — Sortwise
 
 Written for: the next engineer or AI session picking this repo up cold.
-Last updated: 2026-11-23. Branch: `main`. Older plans and write-ups are in `docs/archive/` (do not follow them).
+Last updated: 2026-11-29. Branch: `heic-mkv`. Older plans and write-ups are in `docs/archive/` (do not follow them).
 
 ---
 
@@ -15,8 +15,8 @@ The workflow it is built around:
 
 1. **Browse / All files** — find the scattered media.
 2. **Stage** — put files into folder queues (one queue = one destination folder) or loose Items.
-3. **Move** — submit the queues. If the destination already has the same name, **both files are kept**
-   and the incoming one is renamed (`clip_1.mp4`, `clip_2.mp4`; folders `Album_2`). Duplicates are not
+3. **Move** — submit the queues, or move directly between folders in the Dual pane view. If the destination already has the same name, **both files are kept**
+   and the incoming one is renamed (`clip_v2.mp4`, `clip_v3.mp4`; folders `Album_v2`). Duplicates are not
    resolved at move time.
 4. **Duplicates** — scan the organized folders; exact duplicates are found by BLAKE3.
 5. **Trash** — remove the extra copies. **Delete always means move to the system Trash. This is
@@ -26,11 +26,14 @@ Other tools: Compare A→B (copies in B that exist in A), Empty folders, Archive
 
 ## 2. Non-negotiable safety rules
 
-1. Never overwrite on move. Collisions get a unique name (`unique_file_dest`, `unique_dir_dest` in
-   `src/app/fs_ops.rs`). Names that are not valid UTF-8 keep their real bytes.
+1. Never overwrite on move. A name is changed only when it is taken (`unique_file_dest`,
+   `unique_moved_dir_dest` in `src/app/fs_ops.rs`; zip extract folders use `unique_dir_dest`, `Name_2`).
+   The final step is a no-replace rename (`rename_no_replace`); on volumes without that support it is
+   check-then-rename. Never use `cp -n` or a plain `rename`/`copy` onto a final name. Names that are not
+   valid UTF-8 keep their real bytes.
 2. A folder can never move into itself (`fast_move_dir` refuses it; the copy fallback would otherwise
-   delete both). A failed cross-volume copy removes its partial destination; the source is deleted only
-   after the copy fully succeeded.
+   delete both). Cross-volume moves copy into a hidden `.sortwise-partial-*` folder, publish, then delete
+   the source; a failed copy removes only that folder. Quitting mid-copy can leave it behind.
 3. Every duplicate group keeps at least one copy. `ActionPlan` never contains the keep file
    (`tests/action_plan.rs`). Folder twins protect the keep copy when both sides are selected, and the
    per-file twin trash refuses the last copy.
@@ -42,8 +45,10 @@ Other tools: Compare A→B (copies in B that exist in A), Empty folders, Archive
    A file is staged in exactly one place (one folder queue or Items), so it can never be moved twice
    (`unstage_elsewhere`, `explorer_files_stage`).
 7. Long work never runs on the UI thread: scans, queue submit, Items moves (`start_movable_move`), archive
-   moves, recursive search and zip extract all use workers. Every poller handles
+   moves, dual-pane moves (which refuse to run alongside other movers), recursive search and zip extract all use workers. Every poller handles
    `TryRecvError::Disconnected`, so a crashed worker unblocks the UI and reports instead of spinning forever.
+   Dual-pane moves are blocked for paths that touch staging or hold a queue's target folder
+   (`src/app/pane_move.rs`).
 8. Every trash asks first (confirm dialog), except the player window's quick-trash button, which is
    deliberate fast triage while flipping through media. Both go to the system Trash.
 
@@ -54,7 +59,7 @@ Any change to move, trash or hard-link code needs a test that proves which paths
 | Item | State |
 |------|-------|
 | Build | `cargo build --bin sortwise`: 0 errors, 0 warnings |
-| Tests | `cargo test`: 78 passing, 1 ignored (the real cross-volume test, see §4) |
+| Tests | `cargo test`: 88 passing, 1 ignored (the real cross-volume test, see §4) |
 | Clippy | `cargo clippy --all-targets`: 0 warnings |
 | Platform verified | macOS (aarch64) only. Windows and Linux not run. |
 | Branches | Only `main` matters. `recovery/working-baseline`, `ui-rewrite`, `app-split`, `audit-fixes` are fully merged and can be deleted. |
@@ -77,7 +82,7 @@ unnoticed. The fix:
 
 ```sh
 cargo build --bin sortwise 2>&1 | grep -c '^error'   # must be 0 — the only build check that covers the UI
-cargo test                                           # all tests (64)
+cargo test                                           # all tests
 cargo clippy --all-targets                           # must be 0 warnings
 cargo test --bin sortwise cross_volume -- --ignored  # real move onto a FAT32 disk image (macOS, hdiutil)
 cargo run --bin sortwise                             # the app
@@ -86,7 +91,7 @@ cargo run --bin sortwise -- --dark                   # dark theme
 # Screenshots (no screen-recording permission needed). Writes the PNG and exits.
 cargo run -q --bin sortwise -- --snapshot out.png <screen> --size 1280x800
 #   screens: results (default), scan, explorer, staging, queues, empty, archives, compare,
-#            player, twins, confirm, shortcuts, errors, folder, files
+#            player, twins, confirm, shortcuts, errors, folder, files, dual
 #   narrow layout check: --size 820x640
 
 # UI frame-time probe (headless). 2026-11-23: p50 0.53 ms, max 1.77 ms at 1M groups
@@ -120,7 +125,8 @@ Scratch data goes in the session scratchpad, not the repo.
 - `src/app/files.rs` — All files tab listing and staging.
 - `src/app/preview.rs` — preview and folder modal, `set_last_result`.
 - `src/app/ui_loop.rs` — `impl eframe::App`: per-frame polling and the window layout.
-- `src/app/fs_ops.rs` — `fast_move`, `fast_move_dir`, unique destinations, search collapsing.
+- `src/app/fs_ops.rs` — `move_item`, `fast_move`, `fast_move_dir`, unique destinations, search collapsing.
+- `src/app/dual.rs` (pane state, new folder, move worker) and `src/app/pane_move.rs` (pure move checks).
 - `src/app/tests.rs` — app-level tests.
 
 **UI (`src/ui/`):**
@@ -135,6 +141,7 @@ Scratch data goes in the session scratchpad, not the repo.
 - `scan_panel.rs` — shared scan page pieces (`scan_header`, `scan_columns` stacks below 720 px,
   `render_folder_box`, `launch_card`) used by Duplicates, Compare, Empty folders, Archives.
 - `results_panel.rs` — duplicate results, executors (`trash_plan`, `apply_hardlinks`, `stale_duplicates`).
+- `dual_panel.rs` — Dual pane view (two lists, tick boxes, move buttons).
 - `status_bar.rs` — location, counts, Explorer action messages, reclaimable size, theme toggle.
 - Others: `recursive_files_panel.rs`, `folder_explorer_panel.rs`, `folder_intelligence.rs` (twins),
   `confirm_dialog.rs`, `modal.rs`, `progress_panel.rs`, `empty_folders_panel.rs`,
@@ -162,13 +169,15 @@ keep-both rename, source removed); scan correctness and speed on 20k generated f
 1280 px wide.
 
 **Not verified:**
-- Clicking through the app with a real mouse.
+- Clicking through the app with a real mouse (including the Dual pane view).
 - Real trash to the OS Trash (tests cover the plans and the safety filters, not the Trash itself).
 - Very large real libraries (hundreds of GB of video) and slow USB hard drives.
 
 ## 8. Known gaps and next steps (priority order)
 
-1. **Manual pass on macOS** with real folders: stage → submit with a name collision (expect `name_1`),
+1. **Manual pass on macOS** with real folders: stage → submit with a name collision (expect `name_v2`),
+   then Dual pane: tick several, move, check `_v2`, new folder
+   on the right, a staged item is blocked, one move to an external drive;
    run Duplicates, trash with confirm, check the Trash, try folder twins with both sides ticked.
 2. **Metadata-only edits are matched** for JPEG and MP4/MOV/M4V/3GP (`src/media_hash.rs`, scan setting
    "Match photos/videos with different metadata", on by default): only the encoded media bytes are hashed

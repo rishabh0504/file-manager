@@ -225,7 +225,7 @@ impl SortwiseApp {
     }
 
     /// Drop a path that just left its folder from every listing, cache and preview.
-    fn forget_moved_path(&mut self, p: &Path, was_dir: bool) {
+    pub(crate) fn forget_moved_path(&mut self, p: &Path, was_dir: bool) {
         self.explorer_files_forget_path(p, was_dir);
         let gone = |x: &Path| x == p || (was_dir && x.starts_with(p));
         self.explorer_entries.retain(|e| !gone(&e.path));
@@ -243,6 +243,10 @@ impl SortwiseApp {
     /// cross-drive move never freezes the window. `only` limits it to one item.
     pub fn start_movable_move(&mut self, only: Option<usize>) {
         if self.movable_moving {
+            return;
+        }
+        if self.dual_moving() {
+            self.explorer_status = Some(super::dual::MOVER_BUSY.into());
             return;
         }
         let jobs: Vec<(PathBuf, PathBuf, bool)> = self
@@ -338,6 +342,10 @@ impl SortwiseApp {
 
     /// Move all staged items across ALL queues into their respective target folders in one batch.
     pub fn submit_all_queues(&mut self) {
+        if self.dual_moving() {
+            self.explorer_status = Some(super::dual::MOVER_BUSY.into());
+            return;
+        }
         let total_files: usize = self.explorer_queues.iter().map(|q| q.items.len()).sum();
         if total_files == 0 {
             self.explorer_status = Some("All queues are empty — nothing to move.".to_string());

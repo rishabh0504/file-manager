@@ -236,24 +236,24 @@ fn test_unique_destinations_prevent_overwrites() {
 
     let src_file = PathBuf::from("/anywhere/report.pdf");
     let dest1 = unique_file_dest(&temp, &src_file);
-    assert_eq!(dest1, temp.join("report_1.pdf"));
+    assert_eq!(dest1, temp.join("report_v2.pdf"));
 
-    // If report_1.pdf also exists:
+    // If report_v2.pdf also exists:
     std::fs::write(&dest1, b"first collision").unwrap();
     let dest2 = unique_file_dest(&temp, &src_file);
-    assert_eq!(dest2, temp.join("report_2.pdf"));
+    assert_eq!(dest2, temp.join("report_v3.pdf"));
 
-    // 2. Test unique_dir_dest:
+    // 2. Test unique_moved_dir_dest:
     let d1 = temp.join("Photos");
     std::fs::create_dir_all(&d1).unwrap();
 
-    let dest_d1 = unique_dir_dest(&temp, "Photos");
-    assert_eq!(dest_d1, temp.join("Photos_2"));
+    let dest_d1 = unique_moved_dir_dest(&temp, "Photos");
+    assert_eq!(dest_d1, temp.join("Photos_v2"));
 
-    // If Photos_2 also exists:
+    // If Photos_v2 also exists:
     std::fs::create_dir_all(&dest_d1).unwrap();
-    let dest_d2 = unique_dir_dest(&temp, "Photos");
-    assert_eq!(dest_d2, temp.join("Photos_3"));
+    let dest_d2 = unique_moved_dir_dest(&temp, "Photos");
+    assert_eq!(dest_d2, temp.join("Photos_v3"));
 
     // 3. Test fast_move safety guard:
     let dummy_src = temp.join("dummy.txt");
@@ -336,7 +336,7 @@ fn test_movable_queue_individual_and_bulk_move_with_renaming() {
     assert!(!vid1.exists(), "Original file should be moved");
     // Check automatic non-destructive renaming
     assert!(dest_a.join("clip1.mp4").exists(), "Existing destination file must remain intact");
-    assert!(dest_a.join("clip1_1.mp4").exists(), "Colliding file should be automatically renamed to clip1_1.mp4");
+    assert!(dest_a.join("clip1_v2.mp4").exists(), "Colliding file should be automatically renamed to clip1_v2.mp4");
 
     // 4. Assign queue for remaining item and move bulk
     app.movable_items[1].target_queue = Some("Person B".to_string());
@@ -480,10 +480,10 @@ fn moving_onto_an_existing_name_keeps_both_files() {
     std::fs::write(&src, b"incoming").unwrap();
 
     let dest = unique_file_dest(&dst_dir, &src);
-    assert_eq!(dest, dst_dir.join("clip_1.mp4"));
+    assert_eq!(dest, dst_dir.join("clip_v2.mp4"));
     fast_move(&src, &dest).unwrap();
     assert_eq!(std::fs::read(dst_dir.join("clip.mp4")).unwrap(), b"already here");
-    assert_eq!(std::fs::read(dst_dir.join("clip_1.mp4")).unwrap(), b"incoming");
+    assert_eq!(std::fs::read(dst_dir.join("clip_v2.mp4")).unwrap(), b"incoming");
     assert!(!src.exists());
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -497,6 +497,7 @@ fn unique_destinations_keep_non_utf8_names() {
     let dest = unique_file_dest(target, &std::path::Path::new("/x").join(name));
     assert_eq!(dest.file_name().unwrap(), name);
     let folder = std::ffi::OsStr::from_bytes(b"f\xe9te");
+    assert_eq!(unique_moved_dir_dest(target, folder).file_name().unwrap(), folder);
     assert_eq!(unique_dir_dest(target, folder).file_name().unwrap(), folder);
 }
 
@@ -617,10 +618,10 @@ fn cross_volume_moves_copy_then_delete_and_keep_both_on_collision() {
         std::fs::write(src.join("Trip/day1/a.jpg"), b"photo-a").unwrap();
         std::fs::write(mnt.join("clip.mp4"), b"already on the drive").unwrap();
 
-        // File: lands as clip_1.mp4, existing file untouched, source removed.
+        // File: lands as clip_v2.mp4, existing file untouched, source removed.
         assert!(move_into_dir(&src.join("clip.mp4"), &mnt));
         assert_eq!(std::fs::read(mnt.join("clip.mp4")).unwrap(), b"already on the drive");
-        assert_eq!(std::fs::read(mnt.join("clip_1.mp4")).unwrap(), data);
+        assert_eq!(std::fs::read(mnt.join("clip_v2.mp4")).unwrap(), data);
         assert!(!src.join("clip.mp4").exists());
 
         // Folder: copied recursively, then the source is removed.
@@ -634,4 +635,270 @@ fn cross_volume_moves_copy_then_delete_and_keep_both_on_collision() {
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
+}
+
+#[test]
+fn moved_names_get_a_suffix_only_on_collision() {
+    let root = scratch_dir("vnames");
+    let from = root.join("from");
+    let to = root.join("to");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    let mut landed = Vec::new();
+    for body in ["one", "two", "three"] {
+        std::fs::write(from.join("README"), body).unwrap();
+        std::fs::create_dir_all(from.join("Album")).unwrap();
+        std::fs::write(from.join("Album").join("x"), body).unwrap();
+        landed.push(move_item(&from.join("README"), &to).unwrap());
+        landed.push(move_item(&from.join("Album"), &to).unwrap());
+    }
+    let names: Vec<String> = landed.iter().map(|p| p.file_name().unwrap().to_string_lossy().into()).collect();
+    assert_eq!(names, ["README", "Album", "README_v2", "Album_v2", "README_v3", "Album_v3"]);
+    assert_eq!(std::fs::read(to.join("README")).unwrap(), b"one");
+    assert_eq!(std::fs::read(to.join("README_v3")).unwrap(), b"three");
+    assert_eq!(std::fs::read(to.join("Album_v2").join("x")).unwrap(), b"two");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn publishing_never_replaces_an_existing_file_or_folder() {
+    let root = scratch_dir("noclobber");
+    std::fs::write(root.join("a"), b"incoming").unwrap();
+    std::fs::write(root.join("b"), b"existing").unwrap();
+    std::fs::create_dir_all(root.join("empty")).unwrap();
+    std::fs::create_dir_all(root.join("dir")).unwrap();
+    for (src, dst) in [("a", "b"), ("dir", "empty")] {
+        let err = rename_no_replace(&root.join(src), &root.join(dst)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(root.join(src).exists());
+    }
+    // The same holds when a file appears while a cross-volume copy is running.
+    let dst = root.join("late");
+    let err = copy_then_publish(&root.join("a"), &dst, |from, to| {
+        std::fs::copy(from, to)?;
+        std::fs::write(root.join("late"), b"someone else")
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"someone else");
+    assert_eq!(std::fs::read(root.join("a")).unwrap(), b"incoming");
+    assert_eq!(std::fs::read(root.join("b")).unwrap(), b"existing");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_failed_copy_leaves_nothing_behind_and_keeps_the_source() {
+    let root = scratch_dir("copyfail");
+    std::fs::write(root.join("a"), b"keep").unwrap();
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let result = copy_then_publish(&root.join("a"), &out.join("a"), |_, to| {
+        std::fs::write(to, b"half")?;
+        Err(std::io::Error::other("disk full"))
+    });
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    assert_eq!(std::fs::read(root.join("a")).unwrap(), b"keep");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn moving_into_a_missing_folder_does_not_create_it() {
+    let root = scratch_dir("nodest");
+    std::fs::write(root.join("a"), b"keep").unwrap();
+    assert!(move_item(&root.join("a"), &root.join("gone")).is_err());
+    assert!(!root.join("gone").exists());
+    assert!(root.join("a").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two scratch folders shown side by side.
+fn dual_app(name: &str) -> (SortwiseApp, PathBuf, PathBuf) {
+    let root = scratch_dir(name);
+    let (left, right) = (root.join("left"), root.join("right"));
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::create_dir_all(&right).unwrap();
+    let mut app = SortwiseApp::default();
+    app.explorer_dir = left.clone();
+    app.dual_ensure_loaded();
+    app.dual_navigate(1, right.clone());
+    (app, left, right)
+}
+
+fn wait_for_dual_move(app: &mut SortwiseApp) {
+    let start = std::time::Instant::now();
+    while app.dual_moving() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "move did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.poll_dual_move();
+    }
+}
+
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn dual_move_takes_only_ticked_items_and_keeps_both_on_collision() {
+    let (mut app, left, right) = dual_app("dual_move");
+    std::fs::create_dir_all(left.join("Album")).unwrap();
+    std::fs::write(left.join("Album").join("p"), b"p").unwrap();
+    std::fs::write(left.join("clip.mp4"), b"incoming").unwrap();
+    std::fs::write(left.join("stays.txt"), b"s").unwrap();
+    std::fs::write(right.join("clip.mp4"), b"existing").unwrap();
+    app.dual_reload(0);
+    app.dual_reload(1);
+    // Listing order: Album, clip.mp4, stays.txt.
+    app.dual_toggle(0, 0, false);
+    app.dual_toggle(0, 1, false);
+    app.dual_start_move(0);
+    wait_for_dual_move(&mut app);
+
+    assert_eq!(names_in(&left), ["stays.txt"]);
+    assert_eq!(names_in(&right), ["Album", "clip.mp4", "clip_v2.mp4"]);
+    assert_eq!(std::fs::read(right.join("clip.mp4")).unwrap(), b"existing");
+    assert_eq!(std::fs::read(right.join("clip_v2.mp4")).unwrap(), b"incoming");
+    assert_eq!(app.explorer_status.as_deref(), Some("Moved 2 (1 renamed)"));
+    assert!(app.dual.panes[0].checked.is_empty());
+    assert_eq!(app.dual.panes[1].entries.len(), 3);
+
+    // And back from right to left.
+    app.dual_check_all(1, true);
+    app.dual_start_move(1);
+    wait_for_dual_move(&mut app);
+    assert!(names_in(&right).is_empty());
+    assert_eq!(names_in(&left), ["Album", "clip.mp4", "clip_v2.mp4", "stays.txt"]);
+    let _ = std::fs::remove_dir_all(left.parent().unwrap());
+}
+
+#[test]
+fn dual_move_blocks_staged_items_and_leaves_staging_alone() {
+    let (mut app, left, right) = dual_app("dual_staged");
+    std::fs::create_dir_all(left.join("has_queued")).unwrap();
+    std::fs::write(left.join("has_queued").join("in.mp4"), b"q").unwrap();
+    std::fs::create_dir_all(left.join("holds_target").join("Sorted")).unwrap();
+    std::fs::write(left.join("item.mp4"), b"i").unwrap();
+    std::fs::write(left.join("free.mp4"), b"f").unwrap();
+    app.explorer_queues.push(FileQueue {
+        name: "Q".into(),
+        target: left.join("holds_target").join("Sorted"),
+        items: vec![left.join("has_queued").join("in.mp4")],
+    });
+    app.movable_items.push(MovableItem { path: left.join("item.mp4"), target_queue: None });
+    app.dual_reload(0);
+    app.dual_check_all(0, true);
+    app.dual_start_move(0);
+    wait_for_dual_move(&mut app);
+
+    assert_eq!(names_in(&right), ["free.mp4"]);
+    assert_eq!(names_in(&left), ["has_queued", "holds_target", "item.mp4"]);
+    assert_eq!(app.dual.failures.len(), 3);
+    assert_eq!(app.dual.panes[0].checked.len(), 3, "blocked items stay ticked");
+    assert_eq!(app.explorer_queues[0].items.len(), 1);
+    assert_eq!(app.movable_items.len(), 1);
+    let _ = std::fs::remove_dir_all(left.parent().unwrap());
+}
+
+#[test]
+fn dual_move_plan_gives_every_block_reason() {
+    use super::pane_move::{plan, BlockReason};
+    let root = scratch_dir("dual_plan");
+    let a = root.join("a");
+    std::fs::create_dir_all(a.join("sub")).unwrap();
+    std::fs::write(root.join("f"), b"f").unwrap();
+    let reason = |src: &std::path::Path, dst: &std::path::Path| {
+        plan(&[src.to_path_buf()], dst, &[], &[]).blocked.pop().map(|(_, r)| r)
+    };
+    assert_eq!(reason(&root.join("gone"), &a), Some(BlockReason::Missing));
+    assert_eq!(reason(&root.join("f"), &root.join("gone")), Some(BlockReason::NoDestination));
+    assert_eq!(reason(&root.join("f"), &root), Some(BlockReason::SameDir));
+    assert_eq!(reason(&a, &a), Some(BlockReason::IntoSelf));
+    assert_eq!(reason(&a, &a.join("sub")), Some(BlockReason::IntoSelf));
+    assert_eq!(reason(&root.join("f"), &a), None);
+    #[cfg(unix)]
+    {
+        // A link that leads back into the source must not get around the check.
+        std::os::unix::fs::symlink(a.join("sub"), root.join("shortcut")).unwrap();
+        assert_eq!(reason(&a, &root.join("shortcut")), Some(BlockReason::IntoSelf));
+        assert_eq!(reason(&root.join("shortcut"), &a), Some(BlockReason::Unsupported));
+    }
+    // A queue target that does not exist yet still protects its parent folder.
+    let targets = [("Q".to_string(), a.join("later").join("deeper"))];
+    let blocked = plan(std::slice::from_ref(&a), &root.join("a"), &[], &targets).blocked;
+    assert_eq!(blocked[0].1, BlockReason::IntoSelf);
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let blocked = plan(std::slice::from_ref(&a), &other, &[], &targets).blocked;
+    assert_eq!(blocked[0].1, BlockReason::QueueTarget("Q".into()));
+    // Staged: the item itself, or a staged folder that contains it.
+    let staged = [a.clone()];
+    let blocked = plan(&[a.join("sub")], &other, &staged, &[]).blocked;
+    assert_eq!(blocked[0].1, BlockReason::Staged);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dual_move_waits_for_other_movers() {
+    let (mut app, left, right) = dual_app("dual_busy");
+    std::fs::write(left.join("a"), b"a").unwrap();
+    app.dual_reload(0);
+    app.dual_check_all(0, true);
+    app.movable_moving = true;
+    app.dual_start_move(0);
+    assert!(!app.dual_moving());
+    assert!(left.join("a").exists());
+    assert!(names_in(&right).is_empty());
+    let _ = std::fs::remove_dir_all(left.parent().unwrap());
+}
+
+#[test]
+fn dual_panes_are_independent_and_ticks_follow_clicks() {
+    let (mut app, left, right) = dual_app("dual_ticks");
+    for n in ["a", "b", "c", "d"] {
+        std::fs::write(left.join(n), n).unwrap();
+    }
+    app.dual_reload(0);
+    app.dual_toggle(0, 0, false);
+    app.dual_toggle(0, 2, true);
+    assert_eq!(app.dual.panes[0].checked.len(), 3);
+    app.dual_toggle(0, 0, false);
+    assert_eq!(app.dual.panes[0].checked.len(), 2);
+
+    app.dual_navigate(1, right.parent().unwrap().to_path_buf());
+    assert_eq!(app.dual.panes[0].dir, left);
+    assert_eq!(app.dual.panes[0].checked.len(), 2);
+
+    std::fs::remove_file(left.join("b")).unwrap();
+    app.dual_reload(0);
+    assert_eq!(app.dual.panes[0].checked.len(), 1, "vanished files lose their tick");
+    app.dual_check_all(0, true);
+    assert_eq!(app.dual.panes[0].checked.len(), 3);
+    app.dual_up(0);
+    assert!(app.dual.panes[0].checked.is_empty());
+    app.dual_back(0);
+    assert_eq!(app.dual.panes[0].dir, left);
+    let _ = std::fs::remove_dir_all(left.parent().unwrap());
+}
+
+#[test]
+fn dual_new_folder_numbers_a_taken_name_and_rejects_paths() {
+    let (mut app, left, right) = dual_app("dual_newfolder");
+    app.dual_new_folder(1);
+    std::fs::write(right.join("New Folder").join("keep"), b"k").unwrap();
+    app.dual_new_folder(1);
+    assert_eq!(names_in(&right), ["New Folder", "New Folder 2"]);
+    assert_eq!(names_in(&right.join("New Folder")), ["keep"]);
+    assert!(names_in(&left).is_empty());
+    for bad in ["../x", "a/b", ".."] {
+        app.dual.panes[1].new_folder_name = bad.into();
+        app.dual_new_folder(1);
+    }
+    assert_eq!(names_in(&right), ["New Folder", "New Folder 2"]);
+    assert!(!right.parent().unwrap().join("x").exists());
+    let _ = std::fs::remove_dir_all(left.parent().unwrap());
 }

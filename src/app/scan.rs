@@ -439,6 +439,11 @@ impl SortwiseApp {
         let to_move: Vec<PathBuf> = self.archive_files_selected.iter().cloned().collect();
         let total = to_move.len();
         if total == 0 { return; }
+        if self.dual_moving() {
+            self.explorer_status = Some(super::dual::MOVER_BUSY.into());
+            self.apply_errors = Some(super::dual::MOVER_BUSY.into());
+            return;
+        }
 
         // Confirmation Dialog
         let confirm = rfd::MessageDialog::new()

@@ -76,10 +76,11 @@ impl eframe::App for SortwiseApp {
         self.poll_archive_files_move_result();
         self.poll_queue_submit_result();
         self.poll_movable_move();
+        self.poll_dual_move();
         self.poll_extract();
 
         // Keep repainting while a move is in progress so the progress bar updates
-        if self.archive_files_moving || self.explorer_queue_submitting || self.movable_moving || self.extract_rx.is_some() {
+        if self.archive_files_moving || self.explorer_queue_submitting || self.movable_moving || self.dual_moving() || self.extract_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
@@ -226,7 +227,7 @@ impl eframe::App for SortwiseApp {
         crate::ui::staging_panel(self, ctx);
 
         let central_margin = match mode {
-            AppMode::Explorer | AppMode::AllFiles => egui::Margin::symmetric(16.0, 12.0),
+            AppMode::Explorer | AppMode::AllFiles | AppMode::DualPane => egui::Margin::symmetric(16.0, 12.0),
             _ if crate::ui::style::is_narrow(ctx) => egui::Margin::symmetric(14.0, 12.0),
             _ => egui::Margin::symmetric(24.0, 18.0),
         };
@@ -239,6 +240,7 @@ impl eframe::App for SortwiseApp {
             .show(ctx, |ui| {
                 match mode {
                     AppMode::Explorer => crate::ui::explorer_main_panel(self, ui),
+                    AppMode::DualPane => crate::ui::dual_panel::dual_panel(self, ui),
                     AppMode::Dedupe | AppMode::CompareSourceDest => match self.view {
                         AppView::Scan => scan_panel(self, ui),
                         AppView::Scanning => progress_panel(self, ui, ctx),

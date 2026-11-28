@@ -18,7 +18,7 @@ pub fn status_bar(app: &mut SortwiseApp, ui: &mut egui::Ui) {
             ui.add_space(16.0);
             ui.label(muted(middle));
         }
-        if matches!(app.mode, AppMode::Explorer | AppMode::AllFiles) {
+        if matches!(app.mode, AppMode::Explorer | AppMode::AllFiles | AppMode::DualPane) {
             if let Some(msg) = app.explorer_status.as_deref() {
                 ui.add_space(16.0);
                 // Leave room on the right for reclaimable size, errors and the theme toggle.
@@ -62,6 +62,7 @@ pub fn status_bar(app: &mut SortwiseApp, ui: &mut egui::Ui) {
 fn left_text(app: &SortwiseApp) -> String {
     match app.mode {
         AppMode::Explorer => app.explorer_dir.display().to_string(),
+        AppMode::DualPane => "Dual pane".into(),
         AppMode::Dedupe | AppMode::CompareSourceDest => match app.view {
             AppView::Scanning => "Scanning…".into(),
             AppView::Results => "Duplicate results".into(),
@@ -106,6 +107,10 @@ fn middle_text(app: &SortwiseApp) -> String {
         AppMode::ArchiveFiles => {
             let selected = app.archive_files_selected.len();
             if selected > 0 { format!("{selected} selected") } else { String::new() }
+        }
+        AppMode::DualPane => {
+            let ticked: usize = app.dual.panes.iter().map(|p| p.checked.len()).sum();
+            if ticked > 0 { format!("{ticked} ticked") } else { String::new() }
         }
         AppMode::AllFiles => {
             let checked = app.explorer_files_checked.len();
