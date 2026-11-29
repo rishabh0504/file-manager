@@ -58,8 +58,27 @@ pub fn dual_panel(app: &mut SortwiseApp, ui: &mut egui::Ui) {
     }
     // The preview, folder modal and status bar follow the active pane.
     app.bring_live(app.dual.active + 1);
+    shortcuts(app, ui.ctx());
     if let Some(side) = move_from {
         app.dual_start_move(side);
+    }
+}
+
+/// Cmd/Ctrl+A ticks everything in the active pane, Esc unticks it. Not while typing, and not
+/// while something else is on top.
+fn shortcuts(app: &mut SortwiseApp, ctx: &egui::Context) {
+    let covered = app.explorer_preview_open
+        || app.folder_modal_open
+        || app.pending_action.is_some()
+        || app.movable_queue_open
+        || app.explorer_queue_view_open;
+    if covered || ctx.wants_keyboard_input() {
+        return;
+    }
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+        app.dual_check_all(app.dual.active, true);
+    } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        app.dual_check_all(app.dual.active, false);
     }
 }
 
@@ -73,7 +92,8 @@ fn pane_bar(app: &mut SortwiseApp, ui: &mut egui::Ui, side: usize) -> bool {
 
     ui.horizontal(|ui| {
         let mut all = visible > 0 && ticked == visible;
-        if ui.checkbox(&mut all, "All").on_hover_text("Tick or untick everything shown").changed() {
+        let all_label = if ui.available_width() >= 330.0 { "Select all" } else { "All" };
+        if ui.checkbox(&mut all, all_label).on_hover_text("Tick or untick everything shown (Cmd/Ctrl+A)").changed() {
             app.dual_check_all(side, all);
         }
         let (label, tip) = if side == 0 {

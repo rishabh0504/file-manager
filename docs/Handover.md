@@ -59,7 +59,7 @@ Any change to move, trash or hard-link code needs a test that proves which paths
 | Item | State |
 |------|-------|
 | Build | `cargo build --bin sortwise`: 0 errors, 0 warnings |
-| Tests | `cargo test`: 95 passing, 1 ignored (`media_hash` tests are flaky when run in parallel: shared temp folder name) (the real cross-volume test, see §4) |
+| Tests | `cargo test`: 106 passing, 1 ignored (`media_hash` tests are flaky when run in parallel: shared temp folder name) (the real cross-volume test, see §4) |
 | Clippy | `cargo clippy --all-targets`: 0 warnings |
 | Platform verified | macOS (aarch64) only. Windows and Linux not run. |
 | Branches | Only `main` matters. `recovery/working-baseline`, `ui-rewrite`, `app-split`, `audit-fixes` are fully merged and can be deleted. |
@@ -91,7 +91,8 @@ cargo run --bin sortwise -- --dark                   # dark theme
 # Screenshots (no screen-recording permission needed). Writes the PNG and exits.
 cargo run -q --bin sortwise -- --snapshot out.png <screen> --size 1280x800
 #   screens: results (default), scan, explorer, staging, queues, empty, archives, compare,
-#            player, twins, confirm, shortcuts, errors, folder, files, dual, dual-grid, dual-player
+#            player, twins, confirm, shortcuts, errors, folder, files, dual, dual-grid, dual-player,
+#            tiles, tiles-grid, tiles-dual (folder previews)
 #   narrow layout check: --size 820x640
 
 # UI frame-time probe (headless). 2026-11-23: p50 0.53 ms, max 1.77 ms at 1M groups
@@ -144,6 +145,10 @@ Scratch data goes in the session scratchpad, not the repo.
 - `scan_panel.rs` — shared scan page pieces (`scan_header`, `scan_columns` stacks below 720 px,
   `render_folder_box`, `launch_card`) used by Duplicates, Compare, Empty folders, Archives.
 - `results_panel.rs` — duplicate results, executors (`trash_plan`, `apply_hardlinks`, `stale_duplicates`).
+- `marquee.rs` — rectangle selection in the dual panes; rows call `marquee::item`, scroll areas `marquee::finish`.
+- `folder_art.rs` — the folder picture with contents; scan and cache in `app/folder_preview.rs`
+  (one background thread, keyed by folder path and mtime, only drawn tiles are scanned). Thumbnails are
+  evicted least-recently-drawn; a full thumbnail queue is retried.
 - `dual_panel.rs` — Dual pane view: two `explorer_main_panel`s with Move / New folder bars.
 - `status_bar.rs` — location, counts, Explorer action messages, reclaimable size, theme toggle.
 - Others: `recursive_files_panel.rs`, `folder_explorer_panel.rs`, `folder_intelligence.rs` (twins),

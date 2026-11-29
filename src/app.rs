@@ -20,6 +20,7 @@ mod dual;
 mod explorer;
 mod focus;
 mod files;
+mod folder_preview;
 mod fs_ops;
 mod pane_move;
 mod preview;
@@ -32,6 +33,7 @@ mod tests;
 
 pub use dual::DualState;
 pub use focus::ListFocus;
+pub use folder_preview::{file_kind, is_heic, Content, FileKind, FolderPreviews, FolderSummary};
 pub use types::*;
 pub(crate) use fs_ops::*;
 
@@ -47,6 +49,8 @@ pub struct SortwiseApp {
     pub explorer_loaded_dir: Option<PathBuf>,
     /// Row to return to in the Explorer, folder modal and All files lists.
     pub explorer_focus: ListFocus,
+    /// Rubber-band selection in progress (Dual pane).
+    pub explorer_marquee: crate::ui::marquee::Marquee,
     pub modal_focus: ListFocus,
     pub files_focus: ListFocus,
     /// File the preview was opened on; closing on another one scrolls to it.
@@ -236,6 +240,13 @@ pub struct SortwiseApp {
     pub navigation_epoch: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub thumbnail_worker_tx: crossbeam_channel::Sender<ThumbnailRequest>,
     pub thumbnail_response_rx: crossbeam_channel::Receiver<ThumbnailResponse>,
+    /// Frame at which each thumbnail was last drawn, for least-recently-drawn eviction.
+    pub thumbnail_used: std::collections::HashMap<PathBuf, u64>,
+    pub thumbnail_tick: u64,
+    /// What each drawn folder holds, for the folder tiles.
+    pub folder_preview: FolderPreviews,
+    /// Show contents on folder tiles. Saved between runs.
+    pub folder_previews_on: bool,
     // ---- Folder twins overlap fields ----
     pub folder_overlap: std::collections::HashMap<(PathBuf, PathBuf), crate::ui::folder_intelligence::FolderOverlapEntry>,
     pub dedupe_twins_modal_open: bool,
@@ -307,6 +318,7 @@ impl Default for SortwiseApp {
             explorer_entries: Vec::new(),
             explorer_loaded_dir: None,
             explorer_focus: ListFocus::default(),
+            explorer_marquee: Default::default(),
             modal_focus: ListFocus::default(),
             files_focus: ListFocus::default(),
             preview_opened: None,
@@ -432,6 +444,10 @@ impl Default for SortwiseApp {
             navigation_epoch,
             thumbnail_worker_tx,
             thumbnail_response_rx,
+            thumbnail_used: std::collections::HashMap::new(),
+            thumbnail_tick: 0,
+            folder_preview: FolderPreviews::default(),
+            folder_previews_on: true,
             folder_overlap: std::collections::HashMap::new(),
             dedupe_twins_modal_open: false,
             twins_trash_selections: std::collections::HashMap::new(),

@@ -1,12 +1,15 @@
 //! Windows-Explorer-style file browser: places sidebar, breadcrumb, sortable +
 //! groupable file table, left-click preview modal, and right-click actions
 //! (open, reveal, extract archives, move to Trash, new folder).
+use crate::app::{file_kind, is_heic, FileKind};
 use crate::app::{
     ExplorerEntry, ExplorerSortKey, ExplorerTypeFilter, ExplorerViewMode, PendingAction,
     SortwiseApp,
 };
 use crate::app::AppMode;
+use crate::ui::folder_art::{folder_art, Sheet};
 use crate::ui::list_focus;
+use crate::ui::marquee;
 use crate::ui::preview::{format_bytes, open_in_default_app, reveal_in_folder};
 use crate::ui::style::{danger_button, muted, primary_button, secondary_button};
 use eframe::egui::{
@@ -498,6 +501,7 @@ fn sort_filter_menu(app: &mut SortwiseApp, ui: &mut egui::Ui) {
 
         ui.separator();
         ui.checkbox(&mut app.explorer_group_by_kind, "Group by type");
+        ui.checkbox(&mut app.folder_previews_on, "Folder previews");
     })
     .response
     .on_hover_text("Sort, filter and grouping");
@@ -722,12 +726,13 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                         .max_height(table_h)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                        .id_salt("explorer_files");
+                        .id_salt("explorer_files")
+                        .drag_to_scroll(app.mode != AppMode::DualPane);
                     if scroll_now {
                         let row = rows.iter().position(|r| matches!(r, DisplayRow::Item(i) if Some(*i) == focus_idx));
                         area = area.vertical_scroll_offset(list_focus::row_offset(ui, row, rows.len(), LIST_ROW_H, table_h));
                     }
-                    area.show_rows(ui, LIST_ROW_H, rows.len(), |ui, row_range| {
+                    let out = area.show_rows(ui, LIST_ROW_H, rows.len(), |ui, row_range| {
                             for r in row_range {
                                 match &rows[r] {
                                     DisplayRow::Header(label, count) => group_header(ui, label, *count),
@@ -735,21 +740,24 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                                 }
                             }
                         });
+                    marquee::finish(app, ui, &out);
                 } else {
                     let mut area = ScrollArea::vertical()
                         .max_height(table_h)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                        .id_salt("explorer_files");
+                        .id_salt("explorer_files")
+                        .drag_to_scroll(app.mode != AppMode::DualPane);
                     if scroll_now {
                         let row = visible.iter().position(|&i| Some(i) == focus_idx);
                         area = area.vertical_scroll_offset(list_focus::row_offset(ui, row, visible.len(), LIST_ROW_H, table_h));
                     }
-                    area.show_rows(ui, LIST_ROW_H, visible.len(), |ui, row_range| {
+                    let out = area.show_rows(ui, LIST_ROW_H, visible.len(), |ui, row_range| {
                             for r in row_range {
                                 row_ui(app, ui, visible[r], act);
                             }
                         });
+                    marquee::finish(app, ui, &out);
                 }
             } else {
                 // Grid View
@@ -769,12 +777,13 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                         .max_height(table_h)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                        .id_salt("explorer_files");
+                        .id_salt("explorer_files")
+                        .drag_to_scroll(app.mode != AppMode::DualPane);
                     if scroll_now {
                         let row = visible.iter().position(|&i| Some(i) == focus_idx).map(|n| n / cols);
                         area = area.vertical_scroll_offset(list_focus::row_offset(ui, row, total_grid_rows, GRID_ROW_H, table_h));
                     }
-                    area.show_rows(ui, GRID_ROW_H, total_grid_rows, |ui, row_range| {
+                    let out = area.show_rows(ui, GRID_ROW_H, total_grid_rows, |ui, row_range| {
                             for r in row_range {
                                 let start = r * cols;
                                 let end = (start + cols).min(visible.len());
@@ -791,17 +800,19 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                                 });
                             }
                         });
+                    marquee::finish(app, ui, &out);
                 } else {
                     // Grouped Grid View with viewport culling
                     let mut area = ScrollArea::vertical()
                         .max_height(table_h)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                        .id_salt("explorer_files");
+                        .id_salt("explorer_files")
+                        .drag_to_scroll(app.mode != AppMode::DualPane);
                     if scroll_now {
                         area = area.vertical_scroll_offset(0.0);
                     }
-                    area.show(ui, |ui| {
+                    let out = area.show(ui, |ui| {
                             let clip = ui.clip_rect();
                             for (cat, label) in CAT_ORDER {
                                 let group: Vec<usize> = visible
@@ -835,6 +846,7 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                                 }
                             }
                         });
+                    marquee::finish(app, ui, &out);
                 }
             }
         });
@@ -924,6 +936,7 @@ fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Optio
     // Belt and braces: a click on the dropdown never also opens the file.
     let on_picker = picker_rect
         .is_some_and(|r| ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| r.contains(p)));
+    marquee::item(app, ui, &e.path, tile_rect);
     if focused {
         list_focus::outline(ui, tile_rect);
     }
@@ -945,7 +958,8 @@ fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Optio
     } else {
         e.name.clone()
     };
-    resp.on_hover_text(&hover_text);
+    let breakdown = if e.is_dir { folder_breakdown(app, &e.path) } else { String::new() };
+    resp.on_hover_text(hover_text + &breakdown);
 }
 
 fn elide(s: &str, max: usize) -> String {
@@ -1179,6 +1193,7 @@ fn row_ui(
     if app.explorer_focus.is(&e.path) {
         list_focus::outline(ui, resp.rect);
     }
+    marquee::item(app, ui, &e.path, resp.rect);
     item_interactions(&resp, idx, &e, staged, act);
     if has_ticks {
         let at = egui::Rect::from_min_size(
@@ -3245,21 +3260,13 @@ fn category(e: &ExplorerEntry) -> Cat {
     if e.is_dir {
         return Cat::Folder;
     }
-    match e
-        .path
-        .extension()
-        .and_then(|x| x.to_str())
-        .map(|s| s.to_lowercase())
-        .as_deref()
-    {
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "heic") => Cat::Image,
-        Some("mp4" | "mov" | "mkv" | "avi" | "webm" | "m4v" | "wmv") => Cat::Video,
-        Some("mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a") => Cat::Audio,
-        Some("pdf" | "doc" | "docx" | "txt" | "md" | "rtf" | "odt" | "pages" | "key" | "csv") => {
-            Cat::Document
-        }
-        Some("zip" | "rar" | "7z" | "tar" | "gz" | "bz2") => Cat::Archive,
-        _ => Cat::Other,
+    match file_kind(&e.path) {
+        FileKind::Image => Cat::Image,
+        FileKind::Video => Cat::Video,
+        FileKind::Audio => Cat::Audio,
+        FileKind::Document => Cat::Document,
+        FileKind::Archive => Cat::Archive,
+        FileKind::Other => Cat::Other,
     }
 }
 
@@ -3406,8 +3413,12 @@ pub(crate) fn draw_preview_or_icon(
     e: &ExplorerEntry,
 ) {
     let cat = category(e);
+    if cat == Cat::Folder && size.x > 50.0 {
+        draw_folder(app, ui, size, &e.path, e.modified);
+        return;
+    }
     if cat == Cat::Image || cat == Cat::Video {
-        if let Some(tex) = app.thumbnail_cache.get(&e.path) {
+        if let Some(tex) = thumbnail(app, &e.path) {
             let rounding = if size.x > 50.0 {
                 egui::Rounding {
                     nw: 8.0,
@@ -3418,7 +3429,7 @@ pub(crate) fn draw_preview_or_icon(
             } else {
                 egui::Rounding::same(size.x * 0.15)
             };
-            let image_widget = egui::Image::from_texture(SizedTexture::from_handle(tex))
+            let image_widget = egui::Image::from_texture(SizedTexture::from_handle(&tex))
                 .fit_to_exact_size(size)
                 .rounding(rounding);
             
@@ -3461,7 +3472,7 @@ pub fn draw_thumb_for_path(
     };
 
     if cat == Cat::Image || cat == Cat::Video {
-        if let Some(tex) = app.thumbnail_cache.get(path) {
+        if let Some(tex) = thumbnail(app, path) {
             let rounding = if size.x > 50.0 {
                 egui::Rounding {
                     nw: 8.0,
@@ -3477,7 +3488,7 @@ pub fn draw_thumb_for_path(
             let scale = (size.x / tw).min(size.y / th);
             let fitted_size = egui::vec2(tw * scale, th * scale);
 
-            let image_widget = egui::Image::from_texture(SizedTexture::from_handle(tex))
+            let image_widget = egui::Image::from_texture(SizedTexture::from_handle(&tex))
                 .fit_to_exact_size(fitted_size)
                 .rounding(rounding);
             
@@ -3512,13 +3523,79 @@ pub fn request_thumbnail(app: &mut SortwiseApp, path: &std::path::Path, is_video
     {
         return;
     }
-    app.thumbnail_loading.insert(path.to_path_buf());
     let epoch = app.navigation_epoch.load(std::sync::atomic::Ordering::Relaxed);
-    let _ = app.thumbnail_worker_tx.try_send(crate::app::ThumbnailRequest {
+    let sent = app.thumbnail_worker_tx.try_send(crate::app::ThumbnailRequest {
         path: path.to_path_buf(),
         is_video,
         epoch,
     });
+    // A full queue leaves the path unmarked, so a later frame asks again.
+    if sent.is_ok() {
+        app.thumbnail_loading.insert(path.to_path_buf());
+    }
+}
+
+/// A cached thumbnail, marked as drawn so eviction keeps it.
+fn thumbnail(app: &mut SortwiseApp, path: &std::path::Path) -> Option<egui::TextureHandle> {
+    let tex = app.thumbnail_cache.get(path)?.clone();
+    app.thumbnail_used.insert(path.to_path_buf(), app.thumbnail_tick);
+    Some(tex)
+}
+
+/// A folder tile's picture. With previews on, scans the folder and asks for its thumbnails;
+/// only tiles that are on screen do any of that work.
+pub(crate) fn draw_folder(
+    app: &mut SortwiseApp,
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    dir: &std::path::Path,
+    modified: Option<SystemTime>,
+) {
+    let visible = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size));
+    let mut summary = None;
+    let mut sheets = Vec::new();
+    // Textures must stay alive until the frame is painted.
+    let mut held = Vec::new();
+    let mut waiting = false;
+    if app.folder_previews_on && visible {
+        let (found, scanning) = app.folder_preview.get(dir, modified);
+        waiting = scanning;
+        if let Some(found) = &found {
+            let usable: Vec<PathBuf> = found
+                .samples
+                .iter()
+                .filter(|p| !app.thumbnail_failed.contains(*p))
+                .take(3)
+                .cloned()
+                .collect();
+            for path in usable {
+                let video = file_kind(&path) == FileKind::Video;
+                match thumbnail(app, &path) {
+                    Some(tex) => {
+                        sheets.push(Sheet { texture: tex.id(), size: tex.size(), video });
+                        held.push(tex);
+                    }
+                    None => {
+                        request_thumbnail(app, &path, video);
+                        waiting = true;
+                    }
+                }
+            }
+        }
+        summary = found;
+    }
+    folder_art(ui, size, summary.as_deref(), &sheets);
+    if waiting {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Hover text line saying what a folder holds, once known.
+pub(crate) fn folder_breakdown(app: &SortwiseApp, dir: &std::path::Path) -> String {
+    match app.folder_preview.peek(dir) {
+        Some(s) if app.folder_previews_on => format!("\n{}", s.describe()),
+        _ => String::new(),
+    }
 }
 
 pub(crate) fn load_image_thumb(
@@ -3528,8 +3605,54 @@ pub(crate) fn load_image_thumb(
     if let Some(img) = exif_thumbnail(path) {
         return Ok(to_color_image(&img));
     }
-    // 2. Full decode, streamed from disk, with an allocation cap so a huge image fails
-    //    quickly as "no thumbnail" instead of exhausting memory.
+    // 2. HEIC has no decoder here; macOS converts it first.
+    #[cfg(target_os = "macos")]
+    if is_heic(path) {
+        return Ok(to_color_image(&heic_thumbnail(path)?));
+    }
+    // 3. Full decode.
+    Ok(to_color_image(&decode_image(path)?))
+}
+
+type ThumbError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Convert with the system `sips` tool into a temporary JPEG, removed afterwards.
+#[cfg(target_os = "macos")]
+fn heic_thumbnail(path: &std::path::Path) -> Result<image::DynamicImage, ThumbError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
+    let out = std::env::temp_dir().join(format!(
+        "sortwise-heic-{}-{nanos}-{}.jpg",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    // Absolute, so a file name can never be read as an option.
+    let input = std::path::absolute(path)?;
+    let status = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "jpeg", "-Z", "256"])
+        .arg(&input)
+        .arg("--out")
+        .arg(&out)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let img = match status {
+        Ok(s) if s.success() => decode_image(&out),
+        Ok(s) => Err(format!("sips failed: {s}").into()),
+        Err(e) => Err(e.into()),
+    };
+    if let Err(e) = std::fs::remove_file(&out) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("thumbnail: could not remove {}: {e}", out.display());
+        }
+    }
+    img
+}
+
+/// Streamed from disk, with an allocation cap so a huge image fails quickly as
+/// "no thumbnail" instead of exhausting memory.
+fn decode_image(path: &std::path::Path) -> Result<image::DynamicImage, ThumbError> {
     let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 * 1024 * 1024);
@@ -3538,7 +3661,7 @@ pub(crate) fn load_image_thumb(
     let orientation = image::ImageDecoder::orientation(&mut decoder)?;
     let mut img = image::DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
-    Ok(to_color_image(&img))
+    Ok(img)
 }
 
 /// Fit inside 256x256, downscaling only. `DynamicImage::thumbnail` would also enlarge small
@@ -3640,6 +3763,32 @@ fn resolve_bin(name: &str) -> Option<String> {
 #[allow(clippy::field_reassign_with_default)]
 mod thumb_tests {
     use super::load_image_thumb;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn heic_file_gets_a_thumbnail() {
+        let dir = std::env::temp_dir().join(format!("sfm_heic_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("in.png");
+        image::RgbImage::from_pixel(600, 400, image::Rgb([200, 40, 40])).save(&png).unwrap();
+        let heic = dir.join("-photo.heic");
+        let made = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "heic"])
+            .arg(&png)
+            .arg("--out")
+            .arg(&heic)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "sips could not write a HEIC fixture");
+        let thumb = load_image_thumb(&heic).expect("decodes through sips");
+        // 600x400 fitted into 256; sips decides the rounding of 170.67.
+        assert!(thumb.size[0] == 256 && (170..=171).contains(&thumb.size[1]), "{:?}", thumb.size);
+        let centre = thumb.pixels[thumb.pixels.len() / 2];
+        assert!(centre.r() > 150 && centre.g() < 100, "red stays red: {centre:?}");
+        std::fs::write(dir.join("broken.heic"), b"not a picture").unwrap();
+        assert!(load_image_thumb(&dir.join("broken.heic")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn large_image_becomes_bounded_thumbnail() {

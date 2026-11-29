@@ -27,6 +27,8 @@ pub struct Settings {
     pub match_media_payload: bool,
     /// Sidebar collapsed to icons.
     pub nav_collapsed: bool,
+    /// Folder tiles show what is inside. Older files lack it: default on.
+    pub folder_previews: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             io_profile: IoProfile::Auto,
             match_media_payload: true,
             nav_collapsed: false,
+            folder_previews: true,
         }
     }
 }

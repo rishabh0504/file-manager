@@ -57,14 +57,8 @@ impl eframe::App for SortwiseApp {
                     if let Some(img) = resp.image {
                         let id = format!("sfm_thumb_{}", resp.path.display());
                         let handle = ctx.load_texture(id, img, egui::TextureOptions::LINEAR);
-                        // In-memory LRU cap: keep max 1,000 textures
-                        if self.thumbnail_cache.len() >= 1000 {
-                            let keys_to_remove: Vec<PathBuf> =
-                                self.thumbnail_cache.keys().take(100).cloned().collect();
-                            for k in keys_to_remove {
-                                self.thumbnail_cache.remove(&k);
-                            }
-                        }
+                        self.evict_thumbnails();
+                        self.thumbnail_used.insert(resp.path.clone(), self.thumbnail_tick);
                         self.thumbnail_cache.insert(resp.path, handle);
                         upload_count += 1;
                         got_any = true;
@@ -79,6 +73,9 @@ impl eframe::App for SortwiseApp {
         if got_any {
             ctx.request_repaint();
         }
+        // After the uploads: what the last frame drew is still marked with this tick.
+        self.thumbnail_tick += 1;
+        self.folder_preview.poll();
 
         self.poll_archive_files_move_result();
         self.poll_queue_submit_result();
@@ -220,6 +217,29 @@ impl eframe::App for SortwiseApp {
 }
 
 impl SortwiseApp {
+    /// Make room for one more thumbnail: drop the least recently drawn. Anything drawn in
+    /// the last frame stays, even if that leaves the cache over its size for a while.
+    pub(crate) fn evict_thumbnails(&mut self) {
+        const CAP: usize = 1_000;
+        const BATCH: usize = 100;
+        if self.thumbnail_cache.len() < CAP {
+            return;
+        }
+        let tick = self.thumbnail_tick;
+        let used = &self.thumbnail_used;
+        let mut old: Vec<(u64, PathBuf)> = self
+            .thumbnail_cache
+            .keys()
+            .map(|k| (used.get(k).copied().unwrap_or(0), k.clone()))
+            .filter(|(at, _)| *at < tick)
+            .collect();
+        old.sort();
+        for (_, key) in old.into_iter().take(BATCH) {
+            self.thumbnail_cache.remove(&key);
+            self.thumbnail_used.remove(&key);
+        }
+    }
+
     /// Collect finished recursive searches and start debounced ones for the live listing.
     pub(crate) fn explorer_tick_search(&mut self, ctx: &egui::Context) {
         // Poll recursive search results
