@@ -151,6 +151,7 @@ impl SortwiseApp {
             io_profile: self.io_profile,
             match_media_payload: self.match_media_payload,
             nav_collapsed: self.nav_collapsed,
+            folder_previews: self.folder_previews_on,
         }
     }
 
@@ -164,6 +165,7 @@ impl SortwiseApp {
         self.io_profile = s.io_profile;
         self.match_media_payload = s.match_media_payload;
         self.nav_collapsed = s.nav_collapsed;
+        self.folder_previews_on = s.folder_previews;
     }
 
     /// Size of a movable-queue item, read once and cached (P-5).
@@ -235,6 +237,7 @@ impl SortwiseApp {
             self.folder_modal_entries.retain(|e| !gone(&e.path));
         }
         self.thumbnail_cache.retain(|k, _| !gone(k));
+        self.thumbnail_used.retain(|k, _| !gone(k));
         self.thumbnail_loading.retain(|k| !gone(k));
         if self.explorer_preview_path.as_deref().is_some_and(gone) {
             self.close_explorer_preview();

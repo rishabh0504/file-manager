@@ -3,7 +3,7 @@
 //! and queue/dequeue staging.
 
 use crate::app::{ExplorerEntry, ExplorerViewMode, SortwiseApp};
-use crate::ui::explorer_panel::draw_preview_or_icon;
+use crate::ui::explorer_panel::{draw_folder, draw_preview_or_icon, folder_breakdown};
 use crate::ui::list_focus;
 use crate::ui::preview::{format_bytes, reveal_in_folder};
 use crate::ui::style::{muted, secondary_button};
@@ -13,7 +13,9 @@ use eframe::egui::{
 use std::path::PathBuf;
 
 const FOLDER_TILE_W: f32 = 145.0;
-const FOLDER_TILE_H: f32 = 125.0;
+const FOLDER_TILE_H: f32 = 160.0;
+/// Height of the folder picture on a Folders view card.
+const FOLDER_ART_H: f32 = 100.0;
 
 const MODAL_TILE_W: f32 = 142.0;
 const MODAL_TILE_H: f32 = 160.0;
@@ -71,17 +73,20 @@ pub fn render_folder_grid(
         .max_height(table_h)
         .auto_shrink([false, false])
         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-        .id_salt("folder_grid_scroll");
+        .id_salt("folder_grid_scroll")
+        .drag_to_scroll(app.mode != crate::app::AppMode::DualPane);
     if scroll_now {
         area = area.vertical_scroll_offset(0.0);
     }
-    area.show(ui, |ui| {
+    let out = area.show(ui, |ui| {
             let avail = ui.available_width() - 32.0;
-            let cell = FOLDER_TILE_W + 14.0;
+            // Rendered card = tile + frame padding (22 px), as in the folder modal.
+            let card_w = FOLDER_TILE_W + 22.0;
+            let cell = card_w + 14.0;
             // No column cap: wide windows get more columns and the gaps absorb the rest, so no dead space on the right.
             let cols = ((avail / cell).floor() as usize).max(1);
 
-            let total_card_width = cols as f32 * FOLDER_TILE_W;
+            let total_card_width = cols as f32 * card_w;
             let remaining_width = avail - total_card_width;
             let spacing_x = if cols > 1 {
                 (remaining_width / (cols - 1) as f32).max(12.0)
@@ -105,6 +110,7 @@ pub fn render_folder_grid(
             }
             ui.add_space(20.0);
         });
+    crate::ui::marquee::finish(app, ui, &out);
 }
 
 fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize) {
@@ -149,28 +155,23 @@ fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize) {
             ui.set_width(FOLDER_TILE_W);
             ui.set_height(FOLDER_TILE_H);
             ui.vertical(|ui| {
-                // Top row: folder icon + badge
-                ui.horizontal(|ui| {
-                    let folder_icon = if is_hidden { "\u{E24A}." } else { "\u{E24A}" };
-                    ui.label(
-                        RichText::new(folder_icon).size(22.0).color(
-                            crate::ui::style::pal().accent_on_soft,
-                        ),
-                    );
-                    if is_staged {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            egui::Frame::none()
-                                .fill(crate::ui::style::pal().success_soft)
-                                .rounding(egui::Rounding::same(4.0))
-                                .inner_margin(egui::Margin::symmetric(5.0, 2.0))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new("QUEUED").size(8.5).strong().color(crate::ui::style::pal().success_on_soft));
-                                });
-                        });
-                    }
-                });
+                // Top: the folder and what is inside it.
+                let art = ui.cursor().min;
+                draw_folder(app, ui, egui::vec2(FOLDER_TILE_W, FOLDER_ART_H), &e.path, e.modified);
+                if is_staged {
+                    let at = egui::Rect::from_min_size(art, egui::vec2(70.0, 18.0));
+                    ui.new_child(egui::UiBuilder::new().max_rect(at)).horizontal(|ui| {
+                        egui::Frame::none()
+                            .fill(crate::ui::style::pal().success_soft)
+                            .rounding(egui::Rounding::same(4.0))
+                            .inner_margin(egui::Margin::symmetric(5.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("QUEUED").size(8.5).strong().color(crate::ui::style::pal().success_on_soft));
+                            });
+                    });
+                }
 
-                ui.add_space(6.0);
+                ui.add_space(4.0);
 
                 // Folder Name (bold)
                 ui.add(
@@ -258,7 +259,8 @@ fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize) {
     if app.explorer_focus.is(&e.path) {
         list_focus::outline(ui, resp.rect);
     }
-    resp.clone().on_hover_text(hover_text);
+    resp.clone().on_hover_text(hover_text + &folder_breakdown(app, &e.path));
+    crate::ui::marquee::item(app, ui, &e.path, resp.rect);
     if app.mode == crate::app::AppMode::DualPane {
         // Drawn after the card, so it gets its own clicks.
         let at = egui::Rect::from_min_size(egui::pos2(resp.rect.right() - 28.0, resp.rect.top() + 6.0), egui::vec2(22.0, 22.0));
@@ -762,7 +764,7 @@ fn modal_item_card(
     let hover_text = if is_staged {
         format!("{}\n\u{E184} Staged in Queue\n(Click to preview)", e.name)
     } else if e.is_dir {
-        format!("\u{E24A} {}\n(Click to open subfolder)", e.name)
+        format!("\u{E24A} {}\n(Click to open subfolder){}", e.name, folder_breakdown(app, &e.path))
     } else {
         format!("{}\n(Click to preview)", e.name)
     };

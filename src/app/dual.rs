@@ -27,6 +27,7 @@ pub struct ExplorerState {
     last_filter: String,
     group_by_kind: bool,
     focus: ListFocus,
+    marquee: crate::ui::marquee::Marquee,
     search_rx: Option<Receiver<Vec<ExplorerEntry>>>,
     search_token: Option<CancellationToken>,
     searching: bool,
@@ -97,6 +98,7 @@ impl SortwiseApp {
         swap(&mut self.explorer_last_filter, &mut other.last_filter);
         swap(&mut self.explorer_group_by_kind, &mut other.group_by_kind);
         swap(&mut self.explorer_focus, &mut other.focus);
+        swap(&mut self.explorer_marquee, &mut other.marquee);
         swap(&mut self.explorer_search_rx, &mut other.search_rx);
         swap(&mut self.explorer_search_token, &mut other.search_token);
         swap(&mut self.explorer_searching, &mut other.searching);

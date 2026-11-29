@@ -275,6 +275,18 @@ fn prepare_screen(app: &mut SortwiseApp, screen: &str) {
             app.set_last_result(Some(result));
             app.show_error_log = true;
         }
+        "tiles" | "tiles-grid" | "tiles-dual" => {
+            let root = demo_tiles();
+            app.mode = app::AppMode::Explorer;
+            app.explorer_dir = root.clone();
+            app.explorer_view_mode =
+                if screen == "tiles" { app::ExplorerViewMode::Folders } else { app::ExplorerViewMode::Grid };
+            if screen == "tiles-dual" {
+                app.mode = app::AppMode::DualPane;
+                app.dual_ensure_loaded();
+                app.dual_navigate(1, root);
+            }
+        }
         "folder" => {
             app.mode = app::AppMode::Explorer;
             let _ = demo_result(4);
@@ -288,6 +300,40 @@ fn prepare_screen(app: &mut SortwiseApp, screen: &str) {
             app.results_selected_file_in_group = 0;
         }
     }
+}
+
+/// Folders with different contents, for the folder tile snapshots.
+fn demo_tiles() -> PathBuf {
+    let root = std::env::temp_dir().join("sfm_demo_tiles");
+    for name in ["Holiday", "One photo", "Clips", "Papers", "Music", "Nested", "Empty"] {
+        let _ = std::fs::create_dir_all(root.join(name));
+    }
+    let picture = |path: PathBuf, hue: u8| {
+        let img = image::RgbImage::from_fn(320, 240, |x, y| {
+            image::Rgb([hue, (y % 256) as u8, (x % 256) as u8])
+        });
+        let _ = img.save(path);
+    };
+    for (i, hue) in [30u8, 140, 230, 90].into_iter().enumerate() {
+        picture(root.join("Holiday").join(format!("IMG_{i}.jpg")), hue);
+    }
+    picture(root.join("One photo").join("scan.png"), 200);
+    picture(root.join("Clips").join("still.jpg"), 60);
+    // A real video when ffmpeg is installed; without it the tile just shows the still.
+    let _ = std::process::Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10", "-t", "2"])
+        .arg(root.join("Clips").join("a_clip.mp4"))
+        .status();
+    for name in ["a.pdf", "b.docx", "c.txt"] {
+        let _ = std::fs::write(root.join("Papers").join(name), b"demo");
+    }
+    for name in ["a.mp3", "b.flac"] {
+        let _ = std::fs::write(root.join("Music").join(name), b"demo");
+    }
+    for name in ["2024", "2025"] {
+        let _ = std::fs::create_dir_all(root.join("Nested").join(name));
+    }
+    root
 }
 
 /// Demo library with real JPEG files, so previews and thumbnails render in snapshots.
@@ -479,6 +525,116 @@ mod gui_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A folder tile scans its folder, asks for thumbnails and draws them inside the folder.
+    #[test]
+    fn folder_tiles_show_what_is_inside_in_every_view() {
+        use crate::app::ExplorerViewMode as View;
+        let base = std::env::temp_dir().join(format!("sfm_tiles_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let album = base.join("album");
+        std::fs::create_dir_all(&album).unwrap();
+        image::RgbImage::from_pixel(40, 30, image::Rgb([10, 200, 10])).save(album.join("a.png")).unwrap();
+        std::fs::write(album.join("notes.txt"), b"x").unwrap();
+        let picture = album.join("a.png");
+
+        for (view, dual) in [(View::Grid, false), (View::Folders, false), (View::Grid, true)] {
+            let mut app = SortwiseApp::default();
+            app.mode = if dual { AppMode::DualPane } else { AppMode::Explorer };
+            app.explorer_dir = base.clone();
+            app.explorer_view_mode = view;
+            if dual {
+                app.dual_ensure_loaded();
+                app.dual_navigate(0, base.clone());
+            }
+            let ctx = egui::Context::default();
+            let draw = |app: &mut SortwiseApp| {
+                app.folder_preview.poll();
+                while let Ok(r) = app.thumbnail_response_rx.try_recv() {
+                    app.thumbnail_loading.remove(&r.path);
+                    if let Some(img) = r.image {
+                        let tex = ctx.load_texture("t", img, egui::TextureOptions::LINEAR);
+                        app.thumbnail_cache.insert(r.path, tex);
+                    }
+                }
+                let input = RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if dual {
+                            crate::ui::dual_panel::dual_panel(app, ui);
+                        } else {
+                            crate::ui::explorer_main_panel(app, ui);
+                        }
+                    });
+                })
+            };
+            let mut painted = false;
+            for _ in 0..400 {
+                let out = draw(&mut app);
+                if let Some(id) = app.thumbnail_cache.get(&picture).map(|t| t.id()) {
+                    painted = out.shapes.iter().any(|c| match &c.shape {
+                        egui::Shape::Mesh(m) => m.texture_id == id,
+                        egui::Shape::Rect(r) => r.fill_texture_id == id,
+                        _ => false,
+                    });
+                }
+                if painted {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(painted, "{view:?} dual={dual}: thumbnail not drawn inside the folder");
+            let summary = app.folder_preview.peek(&album).expect("scanned");
+            assert_eq!((summary.images, summary.documents), (1, 1));
+        }
+
+        // Switched off: nothing is scanned or requested.
+        let mut app = SortwiseApp::default();
+        app.mode = AppMode::Explorer;
+        app.explorer_dir = base.clone();
+        app.explorer_view_mode = View::Grid;
+        app.folder_previews_on = false;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| crate::ui::explorer_main_panel(&mut app, ui));
+            });
+        }
+        assert!(app.folder_preview.peek(&album).is_none());
+        assert!(app.thumbnail_loading.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn thumbnail_requests_retry_and_eviction_keeps_what_is_on_screen() {
+        let mut app = SortwiseApp::default();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        app.thumbnail_worker_tx = tx;
+        let (one, two) = (PathBuf::from("/one.png"), PathBuf::from("/two.png"));
+        crate::ui::explorer_panel::request_thumbnail(&mut app, &one, false);
+        crate::ui::explorer_panel::request_thumbnail(&mut app, &two, false);
+        assert!(app.thumbnail_loading.contains(&one));
+        assert!(!app.thumbnail_loading.contains(&two), "dropped request must not look like it is loading");
+        rx.recv().unwrap();
+        crate::ui::explorer_panel::request_thumbnail(&mut app, &two, false);
+        assert_eq!(rx.recv().unwrap().path, two);
+
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture("t", egui::ColorImage::new([1, 1], egui::Color32::RED), egui::TextureOptions::LINEAR);
+        app.thumbnail_tick = 5;
+        for i in 0..1000 {
+            let path = PathBuf::from(format!("/{i:04}"));
+            // The last 950 were drawn in the frame just finished.
+            app.thumbnail_used.insert(path.clone(), if i < 50 { 1 } else { 5 });
+            app.thumbnail_cache.insert(path, tex.clone());
+        }
+        app.evict_thumbnails();
+        assert_eq!(app.thumbnail_cache.len(), 950);
+        assert!(app.thumbnail_cache.keys().all(|k| app.thumbnail_used[k] == 5));
+    }
+
     /// Draws 200 folders, enters one far down, goes up, and checks it is on screen again.
     #[test]
     fn going_up_scrolls_back_to_the_folder_in_every_layout() {
@@ -544,6 +700,104 @@ mod gui_tests {
         app.dual_up(0);
         // The left header showed the folder name only while inside it, so this is the list row.
         assert!(shows(&mut app, &ctx, true), "dual pane: target not visible after going up");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Real drags and key presses: rectangle selection in each view, scrolling past the edge,
+    /// Cmd+A and Esc.
+    #[test]
+    fn dual_panes_select_by_dragging_a_rectangle() {
+        use crate::app::{AppMode, ExplorerViewMode as View, SortwiseApp};
+        use eframe::egui::{Event, PointerButton, Pos2, Rect};
+        let base = std::env::temp_dir().join(format!("sfm_marquee_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let few = base.join("few");
+        let many = base.join("many");
+        for i in 0..4 {
+            std::fs::create_dir_all(few.join(format!("d{i}"))).unwrap();
+        }
+        for i in 0..200 {
+            std::fs::create_dir_all(many.join(format!("d{i:03}"))).unwrap();
+        }
+        std::fs::create_dir_all(base.join("other")).unwrap();
+
+        let make = |dir: &PathBuf, view: View| {
+            let mut app = SortwiseApp::default();
+            app.mode = AppMode::DualPane;
+            app.explorer_dir = dir.clone();
+            app.explorer_view_mode = view;
+            app.dual_ensure_loaded();
+            app.dual_navigate(1, base.join("other"));
+            (app, egui::Context::default())
+        };
+        let run = |app: &mut SortwiseApp, ctx: &egui::Context, events: Vec<Event>, modifiers: Modifiers| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1100.0, 700.0))),
+                events,
+                modifiers,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| crate::ui::dual_panel::dual_panel(app, ui));
+            });
+        };
+        let button = |pos, pressed, modifiers| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+        // Press, move (in two steps), release.
+        let drag = |app: &mut SortwiseApp, ctx: &egui::Context, from: Pos2, to: Pos2, m: Modifiers, hold: usize| {
+            run(app, ctx, vec![Event::PointerMoved(from)], m);
+            run(app, ctx, vec![button(from, true, m)], m);
+            run(app, ctx, vec![Event::PointerMoved(from.lerp(to, 0.5))], m);
+            for _ in 0..3 + hold {
+                run(app, ctx, vec![Event::PointerMoved(to)], m);
+            }
+            run(app, ctx, vec![button(to, false, m)], m);
+            run(app, ctx, vec![], Modifiers::default());
+        };
+        let none = Modifiers::default();
+        // Low in the left pane, below the few rows: empty space.
+        // (Ticking shows the selection bar, which shortens the list, so stay clear of the bottom.)
+        let empty = Pos2::new(480.0, 550.0);
+        let top_left = Pos2::new(24.0, 110.0);
+
+        for view in [View::List, View::Grid, View::Folders] {
+            let (mut app, ctx) = make(&few, view);
+            run(&mut app, &ctx, vec![], none);
+            run(&mut app, &ctx, vec![], none);
+            drag(&mut app, &ctx, empty, top_left, none, 0);
+            assert_eq!(app.dual_ticked(0).len(), 4, "{view:?}: dragging over everything ticks it");
+            assert_eq!(app.dual_dir(0), few, "{view:?}: a drag never opens a folder");
+            assert!(app.dual_ticked(1).is_empty(), "{view:?}: other pane untouched");
+            assert!(!app.folder_modal_open, "{view:?}");
+
+            // A plain click on empty space clears.
+            drag(&mut app, &ctx, empty, empty, none, 0);
+            assert!(app.dual_ticked(0).is_empty(), "{view:?}: click on empty space clears");
+
+            run(&mut app, &ctx, vec![key(Key::A, ctrl())], ctrl());
+            assert_eq!(app.dual_ticked(0).len(), 4, "{view:?}: Cmd+A");
+            run(&mut app, &ctx, vec![key(Key::Escape, none)], none);
+            assert!(app.dual_ticked(0).is_empty(), "{view:?}: Esc");
+        }
+
+        // Cmd-drag adds to what is already ticked.
+        let (mut app, ctx) = make(&few, View::List);
+        run(&mut app, &ctx, vec![], none);
+        app.dual_toggle(0, 0, false);
+        run(&mut app, &ctx, vec![], none);
+        drag(&mut app, &ctx, empty, Pos2::new(60.0, 550.0), ctrl(), 0);
+        assert_eq!(app.dual_ticked(0).len(), 1, "an empty Cmd-drag keeps the tick");
+
+        // Holding at the bottom edge scrolls and keeps selecting rows that were off screen.
+        let (mut app, ctx) = make(&many, View::List);
+        run(&mut app, &ctx, vec![], none);
+        run(&mut app, &ctx, vec![], none);
+        drag(&mut app, &ctx, Pos2::new(200.0, 220.0), Pos2::new(200.0, 695.0), none, 80);
+        let ticked = app.dual_ticked(0);
+        assert!(ticked.len() > 40, "only {} ticked", ticked.len());
+        // Contiguous: nothing skipped while scrolling.
+        let first: usize = ticked[0].file_name().unwrap().to_string_lossy()[1..].parse().unwrap();
+        let last: usize = ticked[ticked.len() - 1].file_name().unwrap().to_string_lossy()[1..].parse().unwrap();
+        assert_eq!(last - first + 1, ticked.len(), "a gap in the selection");
         let _ = std::fs::remove_dir_all(&base);
     }
 

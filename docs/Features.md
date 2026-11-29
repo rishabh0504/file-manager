@@ -40,6 +40,9 @@ This document is the **shippable product plan** and delivery checklist. The engi
 | Smart keep scoring + root order | Implemented (`resolver`, UI root reorder) |
 | Dry run / delete / hard link | Implemented |
 | Dual pane: two full Explorer panes (list, grid, folders, search, preview), tick and move either way, one-click new folder | Implemented (`app/dual`, `ui/dual_panel`) |
+| Dual pane: drag a rectangle to tick (Cmd/Ctrl or Shift adds, edges scroll), Select all, Cmd/Ctrl+A, Esc | Implemented (`ui/marquee`) |
+| Folder tiles show contents: up to 3 photo/video thumbnails inside the folder, counts by kind, hover breakdown; toggle in the filter menu | Implemented (`app/folder_preview`, `ui/folder_art`) |
+| HEIC thumbnails (macOS, through `sips`) | Implemented (`ui/explorer_panel`) |
 | Collapsible sidebar (remembered between runs) | Implemented (`ui/shell`, `settings`) |
 | Moves never overwrite; taken names get `_v2`, `_v3` | Implemented (`app/fs_ops`) |
 | Going back up outlines and scrolls to the folder just left (Explorer, Dual pane, folder modal) | Implemented (`app/focus`, `ui/list_focus`) |
