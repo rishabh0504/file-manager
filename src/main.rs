@@ -732,7 +732,7 @@ mod gui_tests {
         };
         let run = |app: &mut SortwiseApp, ctx: &egui::Context, events: Vec<Event>, modifiers: Modifiers| {
             let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1100.0, 700.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1100.0, 1000.0))),
                 events,
                 modifiers,
                 ..Default::default()
@@ -756,7 +756,7 @@ mod gui_tests {
         let none = Modifiers::default();
         // Low in the left pane, below the few rows: empty space.
         // (Ticking shows the selection bar, which shortens the list, so stay clear of the bottom.)
-        let empty = Pos2::new(480.0, 550.0);
+        let empty = Pos2::new(480.0, 850.0);
         let top_left = Pos2::new(24.0, 110.0);
 
         for view in [View::List, View::Grid, View::Folders] {
@@ -784,14 +784,14 @@ mod gui_tests {
         run(&mut app, &ctx, vec![], none);
         app.dual_toggle(0, 0, false);
         run(&mut app, &ctx, vec![], none);
-        drag(&mut app, &ctx, empty, Pos2::new(60.0, 550.0), ctrl(), 0);
+        drag(&mut app, &ctx, empty, Pos2::new(60.0, 850.0), ctrl(), 0);
         assert_eq!(app.dual_ticked(0).len(), 1, "an empty Cmd-drag keeps the tick");
 
         // Holding at the bottom edge scrolls and keeps selecting rows that were off screen.
         let (mut app, ctx) = make(&many, View::List);
         run(&mut app, &ctx, vec![], none);
         run(&mut app, &ctx, vec![], none);
-        drag(&mut app, &ctx, Pos2::new(200.0, 220.0), Pos2::new(200.0, 695.0), none, 80);
+        drag(&mut app, &ctx, Pos2::new(200.0, 220.0), Pos2::new(200.0, 995.0), none, 80);
         let ticked = app.dual_ticked(0);
         assert!(ticked.len() > 40, "only {} ticked", ticked.len());
         // Contiguous: nothing skipped while scrolling.

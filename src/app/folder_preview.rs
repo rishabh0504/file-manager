@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 /// Entries read per folder before the counts are reported as "at least".
 const SCAN_CAP: usize = 10_000;
-/// Media files kept per folder: three are shown, the rest replace files that fail to decode.
+/// Media files kept per folder: two are shown, the rest replace files that fail to decode.
 pub const SAMPLES: usize = 6;
 /// Lowest names considered before cloud-only files are dropped.
 const CANDIDATES: usize = 24;

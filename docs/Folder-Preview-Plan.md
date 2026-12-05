@@ -4,7 +4,7 @@ Written for: engineers implementing this in Sortwise (egui/eframe 0.29, Rust).
 
 Goal: a folder still looks like a folder, and shows what is inside it: thumbnails peeking out of the folder, plus a count by kind. Applies to Explorer Grid and Folders views, the Folder Contents modal, and both Dual pane panes.
 
-**Status:** FP-1 … FP-5 implemented. Section 3 describes the code before this change. Not yet done: manual pass on real folders (permission prompts, cloud-only files, dark theme). · **Last updated:** 2026-11-29
+**Status:** FP-1 … FP-5 implemented. Later change: at most 2 thumbnails (not 3), and larger tiles. Section 3 describes the code before this change. Not yet done: manual pass on real folders (permission prompts, cloud-only files, dark theme). · **Last updated:** 2026-11-29
 
 ---
 
@@ -24,12 +24,12 @@ Goal: a folder still looks like a folder, and shows what is inside it: thumbnail
 Three layers, back to front:
 
 1. **Back panel with tab** — always drawn, so the tile reads as a folder.
-2. **Sheets** — up to 3 thumbnails, staggered, sticking up out of the folder. Videos carry a small play badge.
+2. **Sheets** — up to 2 thumbnails, side by side, sticking up out of the folder. Videos carry a small play badge.
 3. **Front flap** — covers about the lower half of the sheets. Carries the kind summary.
 
 | Folder holds | Sheets | Flap |
 |---|---|---|
-| Images or videos (with or without other files) | Up to 3 thumbnails | The two largest counts, e.g. `img 12 · vid 3` |
+| Images or videos (with or without other files) | Up to 2 thumbnails | The two largest counts, e.g. `img 12 · vid 3` |
 | No images or videos, but other files | None | Glyph and count of the largest kind (document, audio, archive, other) |
 | Only subfolders | None | Folder glyph and count |
 | Nothing | None | `Empty` |
@@ -44,7 +44,7 @@ Hovering shows the full breakdown (all kinds, with counts). Labels in the sketch
 | ID | Decision | Default |
 |----|----------|---------|
 | D-F1 | Which files are previewed | Direct child images and videos, lowest name first, case-insensitive. Does not follow the user's sort key, so previews stay stable. |
-| D-F2 | How many | Up to 3. Up to 6 candidates are kept so a file that fails to decode is replaced by the next. |
+| D-F2 | How many | Up to 2. Up to 6 candidates are kept so a file that fails to decode is replaced by the next. |
 | D-F3 | Skipped entries | Dotfiles, everything `is_system_entry` rejects, symlinks. |
 | D-F4 | Nested media | Not searched. A folder of folders shows the subfolder count. |
 | D-F5 | Package folders (`.app`, `.photoslibrary`, `.bundle`, `.framework`) | Not scanned; plain folder. |

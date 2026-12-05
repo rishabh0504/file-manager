@@ -767,7 +767,7 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                 let avail = ui.available_width() - 24.0;
                 let cols = (((avail + GAP) / (TILE_W + GAP)).floor() as usize).clamp(1, 8);
                 let tile_w = ((avail - GAP * (cols as f32 - 1.0)) / cols as f32).max(96.0);
-                let tile_w = if cols == 1 { tile_w.min(180.0) } else { tile_w };
+                let tile_w = if cols == 1 { tile_w.min(280.0) } else { tile_w };
                 let spacing_x = GAP;
                 const GRID_ROW_H: f32 = TILE_H + 12.0;
 
@@ -852,13 +852,15 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
         });
 }
 
-const TILE_W: f32 = 128.0;
-/// Preview area of a grid tile. Unchanged from the old 150 px tile (0.7 × 150).
-const TILE_PREVIEW_H: f32 = 105.0;
+const TILE_W: f32 = 210.0;
+/// Preview area of a grid tile.
+const TILE_PREVIEW_H: f32 = 220.0;
+/// Top row of a grid tile: checkbox, name, queue dropdown.
+const TILE_HEADER_H: f32 = 30.0;
 /// Whole tile: preview, name/size label, and the queue dropdown row (30 px) at the bottom.
-/// Sized for a file tile with the recursive-search checkbox row too: 105 + 44 label + 30 picker,
+/// Sized for a file tile with the recursive-search checkbox row too: 180 + 44 label + 30 picker,
 /// plus ~23 px checkbox row and 3 px item spacing per gap (egui default spacing y = 3).
-const TILE_H: f32 = 212.0;
+const TILE_H: f32 = TILE_HEADER_H + TILE_PREVIEW_H + 8.0;
 
 fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Option<Act>, tile_w: f32) {
     let e = app.explorer_entries[idx].clone();
@@ -888,46 +890,42 @@ fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Optio
             ui.set_width(tile_w);
             ui.set_height(TILE_H);
             ui.vertical(|ui| {
-                if app.explorer_is_recursive_search || app.mode == AppMode::DualPane {
-                    ui.horizontal(|ui| {
+                // Header: checkbox, name and queue dropdown share one row, so the preview below
+                // gets the rest of the tile.
+                let show_check = app.explorer_is_recursive_search || app.mode == AppMode::DualPane;
+                let picker_w = 96.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(tile_w, TILE_HEADER_H),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        // Right edge: dropdown.
                         ui.add_space(6.0);
-                        checkbox_clicked = tick_box(app, ui, idx, &e.path, act);
-                    });
-                }
-                ui.allocate_ui(egui::vec2(tile_w, TILE_PREVIEW_H), |ui| {
-                    draw_preview_or_icon(app, ui, egui::vec2(tile_w, TILE_PREVIEW_H), &e);
-                });
-
-                egui::Frame::none()
-                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-                    .show(ui, |ui| {
-                        // The label frame adds 8 px on each side, so its content is 16 px narrower than the tile.
-                        ui.set_width(tile_w - 16.0);
-                        ui.vertical_centered(|ui| {
+                        picker_rect = Some(crate::ui::recursive_files_panel::item_queue_picker(
+                            app,
+                            ui,
+                            &e.path,
+                            picker_w,
+                        ));
+                        // Left: checkbox, then the name filling the space that is left.
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add_space(6.0);
+                            if show_check {
+                                checkbox_clicked = tick_box(app, ui, idx, &e.path, act);
+                            }
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(elide(&e.name, 22))
+                                    RichText::new(&e.name)
+                                        .strong()
                                         .color(crate::ui::style::pal().text)
                                         .size(11.5),
                                 )
                                 .truncate(),
                             );
-                            if !e.is_dir {
-                                ui.add_space(2.0);
-                                ui.label(muted(format_bytes(e.size)));
-                            }
                         });
-                    });
-
-                // Queue dropdown, same as the Files cards.
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    picker_rect = Some(crate::ui::recursive_files_panel::item_queue_picker(
-                        app,
-                        ui,
-                        &e.path,
-                        tile_w - 16.0,
-                    ));
+                    },
+                );
+                ui.allocate_ui(egui::vec2(tile_w, TILE_PREVIEW_H), |ui| {
+                    draw_preview_or_icon(app, ui, egui::vec2(tile_w, TILE_PREVIEW_H), &e);
                 });
             });
         });
@@ -955,8 +953,10 @@ fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Optio
         } else {
             e.name.clone()
         }
-    } else {
+    } else if e.is_dir {
         e.name.clone()
+    } else {
+        format!("{} · {}", e.name, format_bytes(e.size))
     };
     let breakdown = if e.is_dir { folder_breakdown(app, &e.path) } else { String::new() };
     resp.on_hover_text(hover_text + &breakdown);
@@ -2448,6 +2448,42 @@ fn preview_bottom_utilities(
             }
         }
     }
+
+    // Video: save the current frame as a PNG in the video's own folder.
+    if !path_is_dir && crate::ui::preview::is_video_path(path) {
+        let pos = {
+            #[cfg(feature = "mpv")]
+            let from_mpv = if mpv_active { app.mpv.as_ref().map(|p| p.position()) } else { None };
+            #[cfg(not(feature = "mpv"))]
+            let from_mpv: Option<f64> = None;
+            from_mpv.or_else(|| app.inline_video.as_ref().map(|d| d.position()))
+        };
+        ui.add_space(2.0);
+        if ui
+            .add_enabled(
+                pos.is_some(),
+                egui::Button::new(RichText::new("\u{E10E}").size(15.0))
+                    .fill(crate::ui::style::pal().surface_raised)
+                    .stroke(egui::Stroke::new(1.0, crate::ui::style::pal().border_strong))
+                    .min_size(egui::vec2(28.0, 24.0)),
+            )
+            .on_hover_text("Take screenshot of this frame (saved next to the video)")
+            .clicked()
+        {
+            if let Some(secs) = pos {
+                match crate::ui::video_inline::save_screenshot(path, secs, app.explorer_preview_rotation as u32) {
+                    Ok(saved) => {
+                        app.explorer_status = Some(format!(
+                            "Screenshot saved: {}",
+                            saved.file_name().unwrap_or_default().to_string_lossy()
+                        ));
+                        app.explorer_reload();
+                    }
+                    Err(e) => app.explorer_status = Some(format!("Screenshot failed: {e}")),
+                }
+            }
+        }
+    }
 }
 
 /// Searchable combo box for selecting a queue using PopupCloseBehavior::CloseOnClickOutside
@@ -3565,7 +3601,7 @@ pub(crate) fn draw_folder(
                 .samples
                 .iter()
                 .filter(|p| !app.thumbnail_failed.contains(*p))
-                .take(3)
+                .take(crate::ui::folder_art::MAX_SHEETS)
                 .cloned()
                 .collect();
             for path in usable {
