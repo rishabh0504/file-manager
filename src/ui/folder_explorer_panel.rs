@@ -12,13 +12,16 @@ use eframe::egui::{
 };
 use std::path::PathBuf;
 
-const FOLDER_TILE_W: f32 = 145.0;
-const FOLDER_TILE_H: f32 = 160.0;
-/// Height of the folder picture on a Folders view card.
-const FOLDER_ART_H: f32 = 100.0;
+/// Folders view cards stretch between these widths to fill the row.
+const FOLDER_TILE_MIN_W: f32 = 215.0;
+const FOLDER_TILE_MAX_W: f32 = 280.0;
+/// Folder picture height as a share of the card width.
+const FOLDER_ART_RATIO: f32 = 0.76;
+/// Name and date under the picture.
+const FOLDER_TEXT_H: f32 = 60.0;
 
-const MODAL_TILE_W: f32 = 142.0;
-const MODAL_TILE_H: f32 = 160.0;
+const MODAL_TILE_W: f32 = 220.0;
+const MODAL_TILE_H: f32 = 255.0;
 
 /// Render the child folder grid view inside Explorer when `explorer_view_mode == ExplorerViewMode::Folders`.
 pub fn render_folder_grid(
@@ -81,7 +84,10 @@ pub fn render_folder_grid(
     let out = area.show(ui, |ui| {
             let avail = ui.available_width() - 32.0;
             // Rendered card = tile + frame padding (22 px), as in the folder modal.
-            let card_w = FOLDER_TILE_W + 22.0;
+            let fit = (((avail + 14.0) / (FOLDER_TILE_MIN_W + 36.0)).floor() as usize).max(1);
+            let tile_w = (avail / fit as f32 - 36.0).clamp(145.0, FOLDER_TILE_MAX_W);
+            let tile_h = tile_w * FOLDER_ART_RATIO + FOLDER_TEXT_H;
+            let card_w = tile_w + 22.0;
             let cell = card_w + 14.0;
             // No column cap: wide windows get more columns and the gaps absorb the rest, so no dead space on the right.
             let cols = ((avail / cell).floor() as usize).max(1);
@@ -97,13 +103,13 @@ pub fn render_folder_grid(
             ui.add_space(10.0);
             for chunk in folder_indices.chunks(cols) {
                 if scroll_now && focus_idx.is_some_and(|i| chunk.contains(&i)) {
-                    list_focus::scroll_to_next(ui, FOLDER_TILE_H);
+                    list_focus::scroll_to_next(ui, tile_h);
                 }
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     ui.spacing_mut().item_spacing.x = spacing_x;
                     for &idx in chunk {
-                        folder_tile_ui(app, ui, idx);
+                        folder_tile_ui(app, ui, idx, tile_w);
                     }
                 });
                 ui.add_space(12.0);
@@ -113,7 +119,7 @@ pub fn render_folder_grid(
     crate::ui::marquee::finish(app, ui, &out);
 }
 
-fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize) {
+fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, tile_w: f32) {
     let e = app.explorer_entries[idx].clone();
     let is_hidden = e.name.starts_with('.');
     let mut is_staged = false;
@@ -152,12 +158,12 @@ fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize) {
         .rounding(egui::Rounding::same(8.0))
         .inner_margin(egui::Margin::symmetric(10.0, 8.0))
         .show(ui, |ui| {
-            ui.set_width(FOLDER_TILE_W);
-            ui.set_height(FOLDER_TILE_H);
+            ui.set_width(tile_w);
+            ui.set_height(tile_w * FOLDER_ART_RATIO + FOLDER_TEXT_H);
             ui.vertical(|ui| {
                 // Top: the folder and what is inside it.
                 let art = ui.cursor().min;
-                draw_folder(app, ui, egui::vec2(FOLDER_TILE_W, FOLDER_ART_H), &e.path, e.modified);
+                draw_folder(app, ui, egui::vec2(tile_w, tile_w * FOLDER_ART_RATIO), &e.path, e.modified);
                 if is_staged {
                     let at = egui::Rect::from_min_size(art, egui::vec2(70.0, 18.0));
                     ui.new_child(egui::UiBuilder::new().max_rect(at)).horizontal(|ui| {

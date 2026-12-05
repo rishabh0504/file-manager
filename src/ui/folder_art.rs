@@ -1,4 +1,4 @@
-//! A folder that shows what is inside: back panel with tab, up to three media sheets
+//! A folder that shows what is inside: back panel with tab, up to two media sheets
 //! sticking out of it, and a front flap with counts by kind. Painter only.
 
 use crate::app::{Content, FileKind, FolderSummary};
@@ -6,9 +6,11 @@ use crate::ui::icons::Icons;
 use crate::ui::style::pal;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Rounding, Stroke, TextureId, Vec2};
 
+/// Pictures shown inside a folder. Two, so each one is big enough to make out.
+pub const MAX_SHEETS: usize = 2;
 /// Folder width over height.
 const ASPECT: f32 = 1.35;
-/// Below this folder width: two sheets and one count.
+/// Below this folder width: one count on the flap.
 const NARROW: f32 = 100.0;
 
 pub struct Sheet {
@@ -83,24 +85,18 @@ pub fn folder_art(ui: &mut egui::Ui, size: Vec2, summary: Option<&FolderSummary>
     painter.rect_filled(back, Rounding::same(round), p.accent);
 
     // Sheets, staggered, between the back panel and the flap.
-    let flap_top = f.top() + h * if sheets.is_empty() { 0.30 } else { 0.68 };
-    let shown = &sheets[..sheets.len().min(if narrow { 2 } else { 3 })];
+    let flap_top = f.top() + h * if sheets.is_empty() { 0.30 } else { 0.80 };
+    let shown = &sheets[..sheets.len().min(MAX_SHEETS)];
     let count = shown.len();
     if count > 0 {
-        let inner = w * 0.9;
-        let sheet_w = w * match count {
-            1 => 0.74,
-            2 => 0.50,
-            _ => 0.40,
-        };
-        let step = if count > 1 { (inner - sheet_w) / (count - 1) as f32 } else { 0.0 };
+        let inner = w * 0.94;
+        let sheet_w = w * if count == 1 { 0.86 } else { 0.46 };
+        let step = if count > 1 { inner - sheet_w } else { 0.0 };
         let left = if count > 1 { f.left() + (w - inner) / 2.0 } else { f.center().x - sheet_w / 2.0 };
         for (i, sheet) in shown.iter().enumerate() {
             // Below the tab, so the folder's outline stays readable.
-            let drop = if count == 3 && i != 1 { h * 0.04 } else { 0.0 };
-            let top = f.top() + h * 0.18 + drop;
             let rect = Rect::from_min_max(
-                pos2(left + step * i as f32, top),
+                pos2(left + step * i as f32, f.top() + h * 0.14),
                 pos2(left + step * i as f32 + sheet_w, flap_top + 4.0),
             );
             painter.rect_filled(rect.expand(1.5), Rounding::same(3.0), Color32::WHITE);
@@ -116,7 +112,7 @@ pub fn folder_art(ui: &mut egui::Ui, size: Vec2, summary: Option<&FolderSummary>
     painter.rect_filled(flap, Rounding::same(round), p.accent_soft);
     painter.rect_stroke(flap, Rounding::same(round), Stroke::new(1.0, p.accent));
     if let Some(summary) = summary {
-        let size = (flap.height() * 0.4).clamp(9.0, 12.0);
+        let size = (flap.height() * 0.5).clamp(9.0, 13.0);
         painter.text(flap.center(), Align2::CENTER_CENTER, label(summary, narrow), FontId::proportional(size), p.accent_on_soft);
     }
     response

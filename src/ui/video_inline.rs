@@ -210,3 +210,47 @@ impl Drop for InlineVideoDecoder {
         }
     }
 }
+
+/// Save the full-resolution frame at `secs` as a PNG next to the video.
+/// Never overwrites: adds `_2`, `_3`… when the name is taken. Returns the saved path.
+pub fn save_screenshot(video: &Path, secs: f64, rotation: u32) -> Result<std::path::PathBuf, String> {
+    let ffmpeg = resolve_bin("ffmpeg").ok_or_else(|| "ffmpeg not found (`brew install ffmpeg`)".to_string())?;
+    let dir = video.parent().ok_or_else(|| "video has no parent folder".to_string())?;
+    let stem = video.file_stem().unwrap_or_default().to_string_lossy();
+    let secs = secs.max(0.0);
+    let total_ms = (secs * 1000.0).round() as u64;
+    let stamp = format!(
+        "{:02}-{:02}-{:02}.{:03}",
+        total_ms / 3_600_000,
+        (total_ms / 60_000) % 60,
+        (total_ms / 1000) % 60,
+        total_ms % 1000
+    );
+    let mut out = dir.join(format!("{stem}_{stamp}.png"));
+    let mut n = 2;
+    while out.exists() {
+        out = dir.join(format!("{stem}_{stamp}_{n}.png"));
+        n += 1;
+    }
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{secs:.3}"), "-i"])
+        .arg(video)
+        .args(["-frames:v", "1"]);
+    match rotation % 360 {
+        90 => { cmd.args(["-vf", "transpose=1"]); }
+        180 => { cmd.args(["-vf", "hflip,vflip"]); }
+        270 => { cmd.args(["-vf", "transpose=2"]); }
+        _ => {}
+    }
+    let status = cmd
+        .arg(&out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
+    if !status.status.success() || !out.exists() {
+        let _ = std::fs::remove_file(&out);
+        return Err(format!("ffmpeg failed: {}", String::from_utf8_lossy(&status.stderr).trim()));
+    }
+    Ok(out)
+}
