@@ -3,7 +3,6 @@ use crate::ui::preview::{
     file_modified_label, format_bytes, is_privacy_denied, is_video_path, load_preview, open_in_default_app,
     open_privacy_settings, reveal_in_folder, PreviewKind,
 };
-use crate::ui::video_inline::InlineVideoDecoder;
 use sortwise::heuristics::{media_kind, MediaKind};
 use crate::ui::style::{
     self, muted, panel_card, path_monospace, primary_button, secondary_button, section_title,
@@ -13,7 +12,7 @@ use eframe::egui::{self, load::SizedTexture, RichText, ScrollArea, TextureOption
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use sortwise::action_log::{self, ActionLogEntry};
 use sortwise::action_plan::{self, ActionPlan};
-use sortwise::resolver::{self, trash_batch};
+use sortwise::resolver::{self, trash_batch_cancellable};
 use sortwise::summarize_folders;
 use sortwise::types::{self, ActionManifest, ActionMode, ManifestAction, ScanResult};
 use std::fs;
@@ -40,8 +39,31 @@ pub fn results_dup_list_panel(
     ui.horizontal(|ui| {
         ui.label(section_title("Groups"));
         style::pill(ui, &format!("{}", result.stats.duplicate_groups), style::pal().text_muted, style::pal().surface_raised);
+        // Jump to Compare A → B from the results, without going back to the sidebar.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if style::secondary_button(ui, "Compare A → B").clicked() {
+                app.set_mode(crate::app::AppMode::CompareSourceDest);
+            }
+        });
     });
     ui.label(muted(format!("{} reclaimable", format_bytes(result.stats.total_wasted_bytes))));
+    // What kinds of files the duplicates are, so the user can see it before filtering.
+    let summary = kind_summary(&result);
+    if summary.is_empty() {
+        ui.label(muted("No photos, videos, audio or archives among these files."));
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            for (kind, files, bytes) in &summary {
+                style::pill(
+                    ui,
+                    &format!("{} {} · {}", files, kind.label(), format_bytes(*bytes)),
+                    style::pal().text_muted,
+                    style::pal().surface_raised,
+                );
+            }
+        });
+    }
     ui.add_space(10.0);
     ui.add(
         egui::TextEdit::singleline(&mut app.results_filter)
@@ -258,7 +280,13 @@ pub fn results_main_panel(app: &mut SortwiseApp, ui: &mut egui::Ui, ctx: &egui::
 
     if app.result_rx.is_some() {
         panel_card(ui, |ui| {
-            ui.colored_label(crate::ui::style::pal().accent, "Scan still running. Showing groups found so far; the full list appears when it finishes.");
+            ui.horizontal(|ui| {
+                ui.colored_label(crate::ui::style::pal().accent, "Scan still running. Showing groups found so far; the full list appears when it finishes.");
+                if crate::ui::style::secondary_button(ui, "Show scan progress").clicked() {
+                    let mode = app.scan_mode;
+                    app.set_view_of(mode, crate::app::AppView::Scanning);
+                }
+            });
         });
         ui.add_space(10.0);
     }
@@ -566,9 +594,7 @@ fn video_controls_bar(ui: &mut egui::Ui, app: &mut SortwiseApp, path: &Path, _ct
         let slider_resp = ui.add(slider);
         if slider_resp.drag_stopped() {
             // Seek trigger via spawn_at
-            if let Ok(new_dec) = InlineVideoDecoder::spawn_at(path, scrub_val as f64) {
-                app.inline_video = Some(new_dec);
-            }
+            app.start_inline_video(path.to_path_buf(), scrub_val as f64);
         }
 
         // Timer label
@@ -809,6 +835,24 @@ fn apply_dup_list_keyboard_navigation(
     app.clear_preview_cache();
 }
 
+/// Files in the duplicate groups per media kind: (kind, file count, total bytes). Kinds with no
+/// files are left out.
+fn kind_summary(result: &ScanResult) -> Vec<(MediaKind, usize, u64)> {
+    [MediaKind::Image, MediaKind::Video, MediaKind::Audio, MediaKind::Archive]
+        .into_iter()
+        .map(|kind| {
+            let (files, bytes) = result
+                .duplicate_groups
+                .iter()
+                .flat_map(|g| g.files.iter())
+                .filter(|f| media_kind(&f.path) == kind)
+                .fold((0usize, 0u64), |(n, b), f| (n + 1, b + f.size));
+            (kind, files, bytes)
+        })
+        .filter(|(_, files, _)| *files > 0)
+        .collect()
+}
+
 fn filtered_group_indices(result: &ScanResult, filter: &str, kind: Option<MediaKind>) -> Vec<usize> {
     let t = filter.trim().to_lowercase();
     result
@@ -866,8 +910,24 @@ pub(crate) fn update_preview(ctx: &egui::Context, app: &mut SortwiseApp, path: &
     app.preview_subtitle = None;
     app.preview_path = Some(path.to_path_buf());
     app.preview_rotation = rotation;
+    // Decoding a large image can take a while: load on a worker, show it when ready.
+    app.preview_subtitle = Some("Loading preview…".into());
+    let (job_path, done_path) = (path.to_path_buf(), path.to_path_buf());
+    let ctx = ctx.clone();
+    app.spawn_job(
+        move || load_preview(&job_path),
+        move |app, kind| {
+            // The user moved on to another file or rotation while this was loading.
+            if app.preview_path.as_deref() != Some(done_path.as_path()) || app.preview_rotation != rotation {
+                return;
+            }
+            apply_preview(&ctx, app, &done_path, kind);
+        },
+    );
+}
 
-    match load_preview(path) {
+fn apply_preview(ctx: &egui::Context, app: &mut SortwiseApp, path: &Path, kind: PreviewKind) {
+    match kind {
         PreviewKind::Empty => {
             app.preview_subtitle = Some("Empty file".into());
         }
@@ -890,20 +950,7 @@ pub(crate) fn update_preview(ctx: &egui::Context, app: &mut SortwiseApp, path: &
         }
         PreviewKind::VideoPlaceholder => {
             app.preview_subtitle = Some("Starting inline video (ffmpeg, muted)…".into());
-            match InlineVideoDecoder::try_spawn(path) {
-                Ok(dec) => {
-                    let (w, h) = dec.dimensions();
-                    app.inline_video = Some(dec);
-                    app.preview_subtitle =
-                        Some(format!("Inline video {w}×{h} (muted, ~30 fps). Stop ends playback."));
-                }
-                Err(e) => {
-                    app.preview_scroll_text = Some(format!(
-                        "{e}\n\nTip: install ffmpeg and ensure it is on PATH, or use “Open in default app”."
-                    ));
-                    app.preview_subtitle = Some("Inline video unavailable.".into());
-                }
-            }
+            app.start_inline_video(path.to_path_buf(), 0.0);
         }
         PreviewKind::SkippedLarge { size, reason } => {
             app.preview_scroll_text = Some(format!(
@@ -1198,28 +1245,8 @@ pub(crate) fn execute_pending_action(app: &mut SortwiseApp, pending: PendingActi
     app.apply_message = None;
     app.apply_errors = None;
     match pending {
-        PendingAction::Trash { action, plan, .. } => {
-            trash_plan(app, action, &plan);
-            if action == "explorer_trash" {
-                crate::ui::explorer_panel::explorer_after_trash(app);
-            }
-            if action == "extracted_archive" {
-                app.extract_banner = None;
-                app.explorer_status = Some(match app.apply_errors.clone() {
-                    Some(e) => e,
-                    None => "Moved the archive to Trash.".to_string(),
-                });
-                app.explorer_reload();
-            }
-            if action == "empty_folders" {
-                // Folders that were trashed drop off the list; any that failed stay listed.
-                app.empty_folders_results.retain(|p| p.exists());
-                app.empty_folders_selected.clear();
-            }
-        }
-        PendingAction::Apply { mode: ActionMode::Delete, plan } => {
-            trash_plan(app, "apply_delete", &plan);
-        }
+        PendingAction::Trash { action, plan, .. } => trash_plan(app, action, &plan),
+        PendingAction::Apply { mode: ActionMode::Delete, plan } => trash_plan(app, "apply_delete", &plan),
         PendingAction::Apply { mode: ActionMode::HardLink, plan } => {
             apply_hardlinks(app, &plan);
         }
@@ -1255,7 +1282,7 @@ fn stale_duplicates(app: &SortwiseApp, paths: &[PathBuf]) -> std::collections::H
     stale
 }
 
-fn trash_plan(app: &mut SortwiseApp, action: &str, plan: &ActionPlan) {
+fn trash_plan(app: &mut SortwiseApp, action: &'static str, plan: &ActionPlan) {
     let stale = stale_duplicates(app, &plan.paths);
     let safe_paths: Vec<PathBuf> = plan.paths.iter().filter(|p| !stale.contains(*p)).cloned().collect();
     let skipped_note = if stale.is_empty() {
@@ -1266,7 +1293,33 @@ fn trash_plan(app: &mut SortwiseApp, action: &str, plan: &ActionPlan) {
             stale.len()
         )
     };
-    match trash_batch(&safe_paths) {
+    // Trashing can take minutes for big or network files: run it off the UI thread.
+    app.explorer_status = Some(format!("Moving {} item(s) to Trash…", safe_paths.len()));
+    let work_paths = safe_paths.clone();
+    let plan = plan.clone();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    app.trash_cancels.retain(|(_, flag)| std::sync::Arc::strong_count(flag) > 1);
+    app.trash_cancels.push((format!("Moving {} item(s) to Trash", safe_paths.len()), std::sync::Arc::clone(&cancel)));
+    app.spawn_job(
+        move || trash_batch_cancellable(&work_paths, &cancel),
+        move |app, result| {
+            finish_trash(app, action, &plan, &safe_paths, &stale, &skipped_note, result);
+            trash_follow_up(app, action);
+        },
+    );
+}
+
+/// Apply a finished trash: prune results, count freed bytes, write the action log.
+fn finish_trash(
+    app: &mut SortwiseApp,
+    action: &str,
+    plan: &ActionPlan,
+    safe_paths: &[PathBuf],
+    stale: &std::collections::HashSet<PathBuf>,
+    skipped_note: &str,
+    result: Result<Vec<PathBuf>, String>,
+) {
+    match result {
         Ok(trashed) => {
             let done: std::collections::HashSet<PathBuf> = trashed.into_iter().collect();
             // Non-duplicate paths (Explorer, empty folders) are not in the results; count the plan size.
@@ -1312,6 +1365,26 @@ fn trash_plan(app: &mut SortwiseApp, action: &str, plan: &ActionPlan) {
             let log = record_action(action, &plan.paths, &[], Some(&e));
             app.apply_errors = Some(format!("Trash failed: {e}. {}", log.message));
         }
+    }
+}
+
+/// Follow-up for a trash action, run on the UI thread after the trash has finished.
+fn trash_follow_up(app: &mut SortwiseApp, action: &str) {
+    if action == "explorer_trash" {
+        crate::ui::explorer_panel::explorer_after_trash(app);
+    }
+    if action == "extracted_archive" {
+        app.extract_banner = None;
+        app.explorer_status = Some(match app.apply_errors.clone() {
+            Some(e) => e,
+            None => "Moved the archive to Trash.".to_string(),
+        });
+        app.explorer_reload();
+    }
+    if action == "empty_folders" {
+        // Folders that were trashed drop off the list; any that failed stay listed.
+        app.empty_folders_results.retain(|p| p.exists());
+        app.empty_folders_selected.clear();
     }
 }
 

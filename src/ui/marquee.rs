@@ -1,5 +1,5 @@
-//! Rubber-band selection for the Dual pane: drag a rectangle over a listing to tick what it
-//! touches, as in desktop file managers. Cmd/Ctrl or Shift keeps the existing ticks.
+//! Rubber-band selection for the Explorer and the Dual pane: drag a rectangle over a listing to
+//! tick what it touches, as in desktop file managers. Off inside the Folder Contents modal. Cmd/Ctrl or Shift keeps the existing ticks.
 //!
 //! Rows report themselves with [`item`] while they are drawn, then [`finish`] handles the
 //! pointer once the scroll area is laid out. Rows scrolled out of view keep their state.
@@ -36,7 +36,7 @@ struct Drag {
 
 /// Report a drawn row or tile.
 pub fn item(app: &mut SortwiseApp, ui: &egui::Ui, path: &Path, rect: Rect) {
-    if app.mode != AppMode::DualPane {
+    if !active(app) {
         return;
     }
     let marquee = &mut app.explorer_marquee;
@@ -54,7 +54,7 @@ pub fn item(app: &mut SortwiseApp, ui: &egui::Ui, path: &Path, rect: Rect) {
 
 /// Handle the pointer for the listing just drawn.
 pub fn finish<R>(app: &mut SortwiseApp, ui: &mut egui::Ui, out: &egui::scroll_area::ScrollAreaOutput<R>) {
-    if app.mode != AppMode::DualPane {
+    if !active(app) {
         return;
     }
     let area = out.inner_rect;
@@ -117,13 +117,19 @@ pub fn finish<R>(app: &mut SortwiseApp, ui: &mut egui::Ui, out: &egui::scroll_ar
             if past != 0.0 {
                 let mut state = out.state;
                 let max = (out.content_size.y - area.height()).max(0.0);
-                state.offset.y = (state.offset.y + past.clamp(-24.0, 24.0)).clamp(0.0, max);
+                let step = past.signum() * (past.abs() * 0.8 + 6.0).min(60.0);
+                state.offset.y = (state.offset.y + step).clamp(0.0, max);
                 state.store(ui.ctx(), out.id);
             }
         }
         ui.ctx().request_repaint();
     }
     app.explorer_marquee.drag = Some(drag);
+}
+
+/// Marquee runs on the Explorer listings, in either layout, but not over the folder modal.
+fn active(app: &SortwiseApp) -> bool {
+    matches!(app.mode, AppMode::Explorer | AppMode::DualPane) && !app.folder_modal_open
 }
 
 /// The set the tick boxes show: search results keep their own.

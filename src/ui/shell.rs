@@ -131,10 +131,10 @@ pub fn nav(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool, forced_rail: bo
 
     group_label(ui, "Browse", rail);
     if nav_item(ui, Icons::FOLDER_OPEN, "Explorer", mode == AppMode::Explorer, rail, "Browse files") {
-        app.mode = AppMode::Explorer;
+        app.set_mode(AppMode::Explorer);
     }
     if nav_item(ui, Icons::DOCUMENT, "All files", mode == AppMode::AllFiles, rail, "All files under a folder, recursive, largest first") {
-        app.mode = AppMode::AllFiles;
+        app.set_mode(AppMode::AllFiles);
         app.view = AppView::Scan;
         if app.files_view_dir.is_none() {
             app.files_view_dir = Some(app.explorer_dir.clone());
@@ -142,7 +142,7 @@ pub fn nav(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool, forced_rail: bo
     }
 
     if nav_item(ui, Icons::COLUMNS, "Dual pane", mode == AppMode::DualPane, rail, "Two folders side by side; move between them") {
-        app.mode = AppMode::DualPane;
+        app.set_mode(AppMode::DualPane);
         // Files may have changed elsewhere since the panes were last listed.
         app.dual_invalidate();
     }
@@ -150,19 +150,22 @@ pub fn nav(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool, forced_rail: bo
     group_label(ui, "Clean up", rail);
     // Switching to Duplicates never starts a scan. The user picks folders first.
     if nav_item(ui, Icons::SEARCH, "Duplicates", mode == AppMode::Dedupe, rail, "Find duplicate files") {
-        app.mode = AppMode::Dedupe;
+        app.set_mode(AppMode::Dedupe);
     }
     if nav_item(ui, Icons::COMPARE, "Compare A → B", mode == AppMode::CompareSourceDest, rail, "Find copies in B that also exist in A") {
-        app.mode = AppMode::CompareSourceDest;
-        app.view = AppView::Scan;
+        app.set_mode(AppMode::CompareSourceDest);
     }
     if nav_item(ui, Icons::FOLDER, "Empty folders", mode == AppMode::EmptyFolders, rail, "Find empty folders") {
-        app.mode = AppMode::EmptyFolders;
-        app.view = AppView::Scan;
+        app.set_mode(AppMode::EmptyFolders);
     }
     if nav_item(ui, Icons::PACKAGE, "Archives", mode == AppMode::ArchiveFiles, rail, "Find archive files (zip, rar, 7z…)") {
-        app.mode = AppMode::ArchiveFiles;
-        app.view = AppView::Scan;
+        app.set_mode(AppMode::ArchiveFiles);
+    }
+
+    // Every running operation, from every page, each with its own Cancel.
+    let ops = running_operations(app);
+    if !ops.is_empty() {
+        running_card(app, ui, rail, ops);
     }
 
     if matches!(app.mode, AppMode::Explorer | AppMode::DualPane) {
@@ -229,4 +232,121 @@ fn staging_button(app: &mut SortwiseApp, ui: &mut egui::Ui) {
             app.explorer_queue_view_open = true;
         }
     }
+}
+
+/// How one running operation is stopped.
+enum Stop {
+    Token(sortwise::cancel::CancellationToken),
+    Flag(std::sync::Arc<std::sync::atomic::AtomicBool>),
+}
+
+impl Stop {
+    fn cancel(&self) {
+        match self {
+            Stop::Token(t) => t.cancel(),
+            Stop::Flag(f) => f.store(true, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+}
+
+struct RunningOp {
+    label: String,
+    stop: Stop,
+    /// Page to return to, for scans that have one.
+    show: Option<AppMode>,
+}
+
+/// Every operation that is running now, in the order it was started.
+fn running_operations(app: &SortwiseApp) -> Vec<RunningOp> {
+    use std::sync::atomic::Ordering;
+    let mut ops = Vec::new();
+    if app.result_rx.is_some() {
+        let label = match (app.scan_mode, app.scan_work) {
+            (_, crate::app::ScanWorkKind::RefreshFindings) => "Refresh findings".to_string(),
+            (AppMode::CompareSourceDest, _) => "Compare scan".to_string(),
+            _ => "Duplicate scan".to_string(),
+        };
+        ops.push(RunningOp { label, stop: Stop::Token(app.token.clone_token()), show: Some(app.scan_mode) });
+    }
+    if app.empty_folders_scanning {
+        ops.push(RunningOp {
+            label: "Empty folders scan".into(),
+            stop: Stop::Token(app.empty_token.clone_token()),
+            show: Some(AppMode::EmptyFolders),
+        });
+    }
+    if app.archive_files_scanning {
+        ops.push(RunningOp {
+            label: "Archive scan".into(),
+            stop: Stop::Token(app.archive_token.clone_token()),
+            show: Some(AppMode::ArchiveFiles),
+        });
+    }
+    if app.explorer_searching {
+        if let Some(t) = app.explorer_search_token.as_ref() {
+            ops.push(RunningOp { label: "Folder search".into(), stop: Stop::Token(t.clone_token()), show: None });
+        }
+    }
+    if app.movable_moving {
+        ops.push(RunningOp { label: "Moving staged items".into(), stop: Stop::Flag(app.movable_cancel.clone()), show: None });
+    }
+    if app.explorer_queue_submitting {
+        ops.push(RunningOp { label: "Submitting queues".into(), stop: Stop::Flag(app.queue_cancel.clone()), show: None });
+    }
+    if app.dual_moving() {
+        ops.push(RunningOp { label: "Moving between panes".into(), stop: Stop::Flag(app.dual.cancel.clone()), show: None });
+    }
+    if app.extract_rx.is_some() {
+        ops.push(RunningOp { label: "Extracting archive".into(), stop: Stop::Flag(app.extract_cancel.clone()), show: None });
+    }
+    for (label, flag) in &app.trash_cancels {
+        // Held only by the job once it has finished.
+        if std::sync::Arc::strong_count(flag) > 1 && !flag.load(Ordering::Relaxed) {
+            ops.push(RunningOp { label: label.clone(), stop: Stop::Flag(flag.clone()), show: None });
+        }
+    }
+    ops
+}
+
+/// Running operations in the sidebar, on every page. Show returns to a scan's page; Cancel stops
+/// that one operation. What it had already done is kept.
+fn running_card(app: &mut SortwiseApp, ui: &mut egui::Ui, rail: bool, ops: Vec<RunningOp>) {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    if rail {
+        ui.vertical_centered(|ui| {
+            for op in &ops {
+                ui.spinner().on_hover_text(&op.label);
+                if ui.small_button("\u{2715}").on_hover_text(format!("Cancel {}", op.label.to_lowercase())).clicked() {
+                    op.stop.cancel();
+                }
+            }
+        });
+        ui.add_space(6.0);
+        return;
+    }
+
+    egui::Frame::none()
+        .fill(pal().accent_soft)
+        .rounding(egui::Rounding::same(crate::ui::style::R_MD))
+        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new("Running").strong().size(12.5));
+            for op in &ops {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(&op.label).size(12.0));
+                });
+                ui.horizontal(|ui| {
+                    if let Some(mode) = op.show {
+                        if crate::ui::style::secondary_button(ui, "Show").clicked() {
+                            app.set_mode(mode);
+                        }
+                    }
+                    if crate::ui::style::secondary_button(ui, "Cancel").clicked() {
+                        op.stop.cancel();
+                    }
+                });
+            }
+        });
+    ui.add_space(8.0);
 }

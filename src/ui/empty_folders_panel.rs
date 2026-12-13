@@ -79,7 +79,7 @@ pub fn empty_folders_progress_panel(app: &mut SortwiseApp, ui: &mut egui::Ui, ct
 
         ui.add_space(24.0);
         if danger_button(ui, "\u{E4F6} Cancel scan").clicked() {
-            app.token.cancel();
+            app.empty_token.cancel();
         }
     });
     ctx.request_repaint_after(std::time::Duration::from_millis(100));

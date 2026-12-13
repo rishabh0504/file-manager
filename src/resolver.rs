@@ -288,3 +288,26 @@ pub fn apply_delete_group(group: &DuplicateGroup, mode: ActionMode) -> Vec<FileR
 }
 
 
+
+/// Items per native trash call. A cancel takes effect between chunks.
+const TRASH_CHUNK: usize = 200;
+
+/// `trash_batch` in chunks, stopping after the current chunk once `cancel` is set. Returns what
+/// was trashed. An error is returned only when nothing was trashed and some chunk failed.
+pub fn trash_batch_cancellable(paths: &[PathBuf], cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<PathBuf>, String> {
+    let mut done = Vec::new();
+    let mut last_err = None;
+    for chunk in paths.chunks(TRASH_CHUNK) {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        match trash_batch(chunk) {
+            Ok(trashed) => done.extend(trashed),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    match last_err {
+        Some(e) if done.is_empty() => Err(e),
+        _ => Ok(done),
+    }
+}

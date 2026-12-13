@@ -26,7 +26,21 @@ pub struct InlineVideoDecoder {
     join: Option<JoinHandle<()>>,
 }
 
+/// `resolve_bin_uncached`, memoised: every probe used to spawn `<bin> -version` again.
 fn resolve_bin(name: &str) -> Option<String> {
+    static CACHE: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut cache) = CACHE.lock() else {
+        return resolve_bin_uncached(name);
+    };
+    if let Some((_, found)) = cache.iter().find(|(n, _)| n == name) {
+        return found.clone();
+    }
+    let found = resolve_bin_uncached(name);
+    cache.push((name.to_string(), found.clone()));
+    found
+}
+
+fn resolve_bin_uncached(name: &str) -> Option<String> {
     let on_path = Command::new(name)
         .arg("-version")
         .stdout(Stdio::null())
@@ -88,10 +102,6 @@ fn probe_duration(path: &str) -> f64 {
 }
 
 impl InlineVideoDecoder {
-    pub fn try_spawn(path: &Path) -> Result<Self, String> {
-        Self::spawn_at(path, 0.0)
-    }
-
     pub fn spawn_at(path: &Path, offset: f64) -> Result<Self, String> {
         let ffmpeg = resolve_bin("ffmpeg").ok_or_else(|| {
             "ffmpeg not found. Install it (e.g. `brew install ffmpeg`) or use “Open in default app”."
@@ -253,4 +263,39 @@ pub fn save_screenshot(video: &Path, secs: f64, rotation: u32) -> Result<std::pa
         return Err(format!("ffmpeg failed: {}", String::from_utf8_lossy(&status.stderr).trim()));
     }
     Ok(out)
+}
+
+impl crate::app::SortwiseApp {
+    /// Start the inline decoder for `path` at `offset` seconds. Probing and spawning ffmpeg run
+    /// on a worker, and so does stopping the previous decoder (its Drop waits for ffmpeg to exit).
+    pub(crate) fn start_inline_video(&mut self, path: std::path::PathBuf, offset: f64) {
+        self.inline_video_seq += 1;
+        let seq = self.inline_video_seq;
+        let old = self.inline_video.take();
+        self.spawn_job(
+            move || {
+                drop(old);
+                InlineVideoDecoder::spawn_at(&path, offset)
+            },
+            move |app, result| match result {
+                Ok(dec) if app.inline_video_seq == seq => {
+                    let (w, h) = dec.dimensions();
+                    app.inline_video = Some(dec);
+                    app.preview_subtitle =
+                        Some(format!("Inline video {w}×{h} (muted, ~30 fps). Stop ends playback."));
+                }
+                // A newer request superseded this one: stop its decoder off the UI thread.
+                Ok(dec) => {
+                    std::thread::spawn(move || drop(dec));
+                }
+                Err(e) if app.inline_video_seq == seq => {
+                    app.preview_scroll_text = Some(format!(
+                        "{e}\n\nTip: install ffmpeg and ensure it is on PATH, or use “Open in default app”."
+                    ));
+                    app.preview_subtitle = Some("Inline video unavailable.".into());
+                }
+                Err(_) => {}
+            },
+        );
+    }
 }
