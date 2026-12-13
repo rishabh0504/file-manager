@@ -35,6 +35,7 @@ pub struct ExplorerState {
     search_typed_at: Option<Instant>,
     search_pending: bool,
     search_checked: HashSet<PathBuf>,
+    listing: Option<(PathBuf, u64)>,
 }
 
 /// (source, was a folder, final path or error)
@@ -44,7 +45,7 @@ pub type DualMoveResult = (PathBuf, bool, Result<PathBuf, String>);
 pub struct DualState {
     store: [ExplorerState; 3],
     /// Slot whose state is in the `explorer_*` fields right now.
-    live: usize,
+    pub(crate) live: usize,
     /// Pane last clicked (0 left, 1 right). Sidebar places and the preview act on it.
     pub active: usize,
     /// Starting folders have been chosen.
@@ -55,6 +56,8 @@ pub struct DualState {
     pub running: Vec<(PathBuf, bool)>,
     /// Items the last move did not move, with the reason. Shown until dismissed.
     pub failures: Vec<(PathBuf, String)>,
+    /// Set by the Cancel button: the running move stops before its next item.
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Shown when another move or extract is attempted while a pane move runs, and the reverse.
@@ -106,6 +109,7 @@ impl SortwiseApp {
         swap(&mut self.explorer_search_typed_at, &mut other.search_typed_at);
         swap(&mut self.explorer_search_pending, &mut other.search_pending);
         swap(&mut self.explorer_search_checked, &mut other.search_checked);
+        swap(&mut self.explorer_listing, &mut other.listing);
     }
 
     fn swap_slot(&mut self, slot: usize) {
@@ -242,6 +246,8 @@ impl SortwiseApp {
         let before = self.dual.live;
         for slot in 0..3 {
             self.bring_live(slot);
+            // A listing started before this change would be stale: discard it.
+            self.explorer_listing = None;
             if !self.explorer_is_recursive_search {
                 self.explorer_loaded_dir = None;
             }
@@ -250,7 +256,7 @@ impl SortwiseApp {
     }
 
     /// Drop a moved path from every listing and its ticks.
-    fn dual_forget(&mut self, path: &Path, was_dir: bool) {
+    pub(crate) fn dual_forget(&mut self, path: &Path, was_dir: bool) {
         let before = self.dual.live;
         for slot in 0..3 {
             self.bring_live(slot);
@@ -317,9 +323,14 @@ impl SortwiseApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.dual.rx = Some(rx);
         let progress = Arc::clone(&self.dual.progress);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.dual.cancel = Arc::clone(&cancel);
         std::thread::spawn(move || {
             let mut results = Vec::with_capacity(total);
             for (i, (path, was_dir)) in jobs.into_iter().enumerate() {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
                 if let Ok(mut p) = progress.lock() {
                     *p = (i, total, file_name_of(&path));
                 }

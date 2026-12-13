@@ -19,7 +19,7 @@ pub enum AppView {
 }
 
 /// Top-level workspace: a file browser, duplicate-finder, or empty-folders finder workflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum AppMode {
     #[default]
     Explorer,

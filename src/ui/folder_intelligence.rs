@@ -139,7 +139,7 @@ pub fn folder_twins_modal(_ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Sor
         ctx,
         "folder_twins",
         "Folder twins overlap",
-        crate::ui::modal::ModalSize::Wide,
+        crate::ui::modal::ModalSize::Screen,
         |ui| {
             if let Some((folder_a, folder_b, selected_idx)) = app.twins_compare_pair.clone() {
                 let name_a = folder_a.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -171,312 +171,114 @@ pub fn folder_twins_modal(_ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Sor
                     app.twins_compare_pair = None;
                 } else {
                     let current_idx = selected_idx.min(overlap_groups.len().saturating_sub(1));
+                    // The copies of the current match, in A and in B.
+                    let (item_a, item_b) = {
+                        let g = overlap_groups[current_idx].1;
+                        (
+                            g.files.iter().find(|f| f.path.parent() == Some(&folder_a)).map(|f| f.path.clone()),
+                            g.files.iter().find(|f| f.path.parent() == Some(&folder_b)).map(|f| f.path.clone()),
+                        )
+                    };
+                    // Opening a pair, or stepping to another match, moves the two panes to it.
+                    let shown = (folder_a.clone(), folder_b.clone(), current_idx);
+                    if app.twins_shown.as_ref() != Some(&shown) {
+                        app.twins_shown = Some(shown);
+                        app.dual_ensure_loaded();
+                        if app.dual_dir(0) != folder_a {
+                            app.dual_navigate(0, folder_a.clone());
+                        }
+                        if app.dual_dir(1) != folder_b {
+                            app.dual_navigate(1, folder_b.clone());
+                        }
+                        app.dual.active = 0;
+                        if let Some(p) = item_a.clone() {
+                            app.with_pane(0, |app| app.explorer_focus.show(p));
+                        }
+                        if let Some(p) = item_b.clone() {
+                            app.with_pane(1, |app| app.explorer_focus.show(p));
+                        }
+                    }
 
-                    // ── Master-Detail: left list + right preview ──
-                    // Must read available_height BEFORE entering ui.horizontal() — inside it returns a tiny value
-                    let panel_height = ui.available_height() - 8.0;
+                    let mut step: Option<usize> = None;
                     ui.horizontal(|ui| {
-
-                        // ── LEFT: list panel ──────────────────────
-                        ui.allocate_ui(egui::vec2(220.0, panel_height), |ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(format!("{} matched pairs", overlap_groups.len()))
-                                    .size(11.0).color(crate::ui::style::pal().text_muted));
-                                ui.add_space(4.0);
-                                ScrollArea::vertical()
-                                    .id_salt("compare_list")
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        for (i, (_gi, g)) in overlap_groups.iter().enumerate() {
-                                            let f_a = g.files.iter().find(|f| f.path.parent() == Some(&folder_a));
-                                            let f_b = g.files.iter().find(|f| f.path.parent() == Some(&folder_b));
-
-                                            let fname_a = f_a.map(|f| f.path.file_name().unwrap_or_default().to_string_lossy().to_string()).unwrap_or_else(|| "—".into());
-                                            let fname_b = f_b.map(|f| f.path.file_name().unwrap_or_default().to_string_lossy().to_string()).unwrap_or_else(|| "—".into());
-                                            let size_a = f_a.map(|f| crate::ui::preview::format_bytes(f.size)).unwrap_or_default();
-                                            let size_b = f_b.map(|f| crate::ui::preview::format_bytes(f.size)).unwrap_or_default();
-
-                                            let is_selected = i == current_idx;
-
-                                            // Allocate row with click sense at allocation time (correct ScrollArea pattern)
-                                            let row_width = ui.available_width();
-                                            let (row_rect, row_resp) = ui.allocate_exact_size(
-                                                egui::vec2(row_width, 60.0),
-                                                egui::Sense::click(),
-                                            );
-
-                                            if row_resp.hovered() {
-                                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                            }
-                                            if row_resp.clicked() {
-                                                app.twins_compare_pair = Some((folder_a.clone(), folder_b.clone(), i));
-                                            }
-
-                                            // Paint background
-                                            let bg = if is_selected {
-                                                crate::ui::style::pal().accent_soft
-                                            } else if row_resp.hovered() {
-                                                crate::ui::style::pal().surface_raised
-                                            } else {
-                                                egui::Color32::TRANSPARENT
-                                            };
-                                            ui.painter().rect_filled(row_rect, 6.0, bg);
-
-                                            // Left-side accent bar for selected row
-                                            if is_selected {
-                                                let bar = egui::Rect::from_min_size(
-                                                    row_rect.min,
-                                                    egui::vec2(3.0, row_rect.height()),
-                                                );
-                                                ui.painter().rect_filled(bar, 2.0, crate::ui::style::pal().accent);
-                                            }
-
-                                            let inner = row_rect.shrink2(egui::vec2(10.0, 6.0));
-                                            let font_a  = egui::FontId::proportional(10.5);
-                                            let font_b  = egui::FontId::proportional(10.5);
-                                            let font_sz = egui::FontId::proportional(9.0);
-
-                                            // Truncate helper
-                                            let trunc = |s: &str, n: usize| -> String {
-                                                if s.len() > n { format!("{}…", &s[..n]) } else { s.to_string() }
-                                            };
-
-                                            // Line 1: A filename (blue)
-                                            ui.painter().text(
-                                                egui::pos2(inner.min.x, inner.min.y),
-                                                egui::Align2::LEFT_TOP,
-                                                format!("A  {}", trunc(&fname_a, 22)),
-                                                font_a,
-                                                crate::ui::style::pal().accent_on_soft,
-                                            );
-                                            // Line 2: B filename (green)
-                                            ui.painter().text(
-                                                egui::pos2(inner.min.x, inner.min.y + 18.0),
-                                                egui::Align2::LEFT_TOP,
-                                                format!("B  {}", trunc(&fname_b, 22)),
-                                                font_b,
-                                                crate::ui::style::pal().success,
-                                            );
-                                            // Line 3: sizes (muted)
-                                            ui.painter().text(
-                                                egui::pos2(inner.min.x, inner.min.y + 36.0),
-                                                egui::Align2::LEFT_TOP,
-                                                format!("{}  ·  {}", size_a, size_b),
-                                                font_sz,
-                                                crate::ui::style::pal().text_muted,
-                                            );
-
-                                            ui.add_space(3.0);
-                                        }
-                                    });
-                            });
-                        });
-
-                        ui.separator();
-
-                        // ── RIGHT: preview panel ───────────────────
-                        ui.vertical(|ui| {
-                            let (_gi, g) = overlap_groups[current_idx];
-                            let file_a = g.files.iter().find(|f| f.path.parent() == Some(&folder_a));
-                            let file_b = g.files.iter().find(|f| f.path.parent() == Some(&folder_b));
-
-                            let mut trash_a: Option<PathBuf> = None;
-                            let mut trash_b: Option<PathBuf> = None;
-
-                            if let Some(dec) = app.inline_video.as_ref() {
-                                let mut latest = None;
-                                while let Some(f) = dec.pop_frame() {
-                                    latest = Some(f);
-                                }
-                                if let Some(img) = latest {
-                                    match app.preview_texture.as_mut() {
-                                        None => {
-                                            app.preview_texture = Some(
-                                                ctx.load_texture("sfm_inline_video", img, eframe::egui::TextureOptions::LINEAR),
-                                            );
-                                        }
-                                        Some(t) => t.set(img, eframe::egui::TextureOptions::LINEAR),
-                                    }
-                                }
-                                ctx.request_repaint_after(std::time::Duration::from_millis(32));
-                            }
-
-                            ScrollArea::vertical()
-                                .id_salt("right_preview_scroll")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    ui.columns(2, |columns| {
-                                        // Column A preview
-                                        columns[0].vertical(|ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(RichText::new(format!("\u{E24A} A: {}", name_a))
-                                                    .strong().size(11.0).color(crate::ui::style::pal().accent_on_soft));
-                                            });
-                                            ui.separator();
-                                    if let Some(f_a) = file_a {
-                                        let fname_a = f_a.path.file_name().unwrap_or_default().to_string_lossy();
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(fname_a.as_ref()).size(11.5).color(crate::ui::style::pal().text));
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if ui.small_button("\u{E4A6} Trash A").on_hover_text(f_a.path.display().to_string()).clicked() {
-                                                    trash_a = Some(f_a.path.clone());
-                                                }
-                                            });
-                                        });
-                                        ui.label(style::muted(crate::ui::preview::format_bytes(f_a.size).to_string()));
-                                        ui.add_space(6.0);
-                                        ui.add_space(6.0);
-                                        let is_video = crate::ui::preview::is_video_path(&f_a.path);
-                                        let mut played_here = false;
-                                        if is_video && app.inline_video.is_some() && app.preview_path.as_deref() == Some(f_a.path.as_path()) {
-                                            played_here = true;
-                                            if let Some(tex) = &app.preview_texture {
-                                                let tw = tex.size()[0] as f32;
-                                                let th = tex.size()[1] as f32;
-                                                let scale = (ui.available_width() / tw).min(350.0 / th);
-                                                let fitted_size = egui::vec2(tw * scale, th * scale);
-                                                ui.vertical_centered(|ui| {
-                                                    ui.add(egui::Image::from_texture(eframe::egui::load::SizedTexture::from_handle(tex))
-                                                        .fit_to_exact_size(fitted_size)
-                                                        .rounding(egui::Rounding::same(8.0)));
-                                                });
-                                            }
-                                        }
-                                        if !played_here {
-                                            crate::ui::explorer_panel::draw_thumb_for_path(app, ui, egui::vec2(ui.available_width(), 350.0), &f_a.path);
-                                            // Show error if it failed to load
-                                            if is_video && app.preview_path.as_deref() == Some(f_a.path.as_path()) && app.inline_video.is_none() {
-                                                if let Some(err) = &app.preview_scroll_text {
-                                                    ui.add_space(4.0);
-                                                    ui.label(RichText::new(err).color(crate::ui::style::pal().danger).size(11.0));
-                                                }
-                                            }
-                                        }
-                                        ui.add_space(8.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            if is_video {
-                                                if played_here {
-                                                    if style::secondary_button(ui, "\u{E46C} Stop").clicked() {
-                                                        app.inline_video = None;
-                                                        app.preview_path = None;
-                                                    }
-                                                } else if style::secondary_button(ui, "\u{E3D0} Play").clicked() {
-                                                    app.preview_path = None;
-                                                    crate::ui::results_panel::update_preview(ctx, app, &f_a.path, 0);
-                                                }
-                                            }
-                                            if style::secondary_button(ui, "Reveal").clicked() {
-                                                crate::ui::preview::reveal_in_folder(&f_a.path);
-                                            }
-                                            if style::secondary_button(ui, "Open App").clicked() {
-                                                crate::ui::preview::open_in_default_app(&f_a.path);
-                                            }
-                                        });
-                                    } else {
-                                        ui.label(style::muted("— already deleted —"));
-                                    }
-                                });
-
-                                // Column B preview
-                                columns[1].vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("\u{E24A} B: {}", name_b))
-                                            .strong().size(11.0).color(crate::ui::style::pal().success_on_soft));
-                                    });
-                                    ui.separator();
-                                    if let Some(f_b) = file_b {
-                                        let fname_b = f_b.path.file_name().unwrap_or_default().to_string_lossy();
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(fname_b.as_ref()).size(11.5).color(crate::ui::style::pal().text));
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if ui.small_button("\u{E4A6} Trash B").on_hover_text(f_b.path.display().to_string()).clicked() {
-                                                    trash_b = Some(f_b.path.clone());
-                                                }
-                                            });
-                                        });
-                                        ui.label(style::muted(crate::ui::preview::format_bytes(f_b.size).to_string()));
-                                        ui.add_space(6.0);
-                                        ui.add_space(6.0);
-                                        let is_video = crate::ui::preview::is_video_path(&f_b.path);
-                                        let mut played_here = false;
-                                        if is_video && app.inline_video.is_some() && app.preview_path.as_deref() == Some(f_b.path.as_path()) {
-                                            played_here = true;
-                                            if let Some(tex) = &app.preview_texture {
-                                                let tw = tex.size()[0] as f32;
-                                                let th = tex.size()[1] as f32;
-                                                let scale = (ui.available_width() / tw).min(350.0 / th);
-                                                let fitted_size = egui::vec2(tw * scale, th * scale);
-                                                ui.vertical_centered(|ui| {
-                                                    ui.add(egui::Image::from_texture(eframe::egui::load::SizedTexture::from_handle(tex))
-                                                        .fit_to_exact_size(fitted_size)
-                                                        .rounding(egui::Rounding::same(8.0)));
-                                                });
-                                            }
-                                        }
-                                        if !played_here {
-                                            crate::ui::explorer_panel::draw_thumb_for_path(app, ui, egui::vec2(ui.available_width(), 350.0), &f_b.path);
-                                            // Show error if it failed to load
-                                            if is_video && app.preview_path.as_deref() == Some(f_b.path.as_path()) && app.inline_video.is_none() {
-                                                if let Some(err) = &app.preview_scroll_text {
-                                                    ui.add_space(4.0);
-                                                    ui.label(RichText::new(err).color(crate::ui::style::pal().danger).size(11.0));
-                                                }
-                                            }
-                                        }
-                                        ui.add_space(8.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            if is_video {
-                                                if played_here {
-                                                    if style::secondary_button(ui, "\u{E46C} Stop").clicked() {
-                                                        app.inline_video = None;
-                                                        app.preview_path = None;
-                                                    }
-                                                } else if style::secondary_button(ui, "\u{E3D0} Play").clicked() {
-                                                    app.preview_path = None;
-                                                    crate::ui::results_panel::update_preview(ctx, app, &f_b.path, 0);
-                                                }
-                                            }
-                                            if style::secondary_button(ui, "Reveal").clicked() {
-                                                crate::ui::preview::reveal_in_folder(&f_b.path);
-                                            }
-                                            if style::secondary_button(ui, "Open App").clicked() {
-                                                crate::ui::preview::open_in_default_app(&f_b.path);
-                                            }
-                                        });
-                                    } else {
-                                        ui.label(style::muted("— already deleted —"));
-                                    }
-                                });
-                            });
-                        });
-
-                            // Process trash outside columns borrow
-                            for path in trash_a.into_iter().chain(trash_b) {
-                                if is_last_copy(result, &path) {
-                                    app.apply_errors = Some(format!(
-                                        "Kept {}: it is the last remaining copy.",
-                                        path.display()
-                                    ));
-                                    continue;
-                                }
-                                let yes = rfd::MessageDialog::new()
-                                    .set_level(rfd::MessageLevel::Warning)
-                                    .set_title("Trash duplicate file")
-                                    .set_description(format!("Move\n{}\nto Trash?", path.display()))
-                                    .set_buttons(rfd::MessageButtons::YesNo)
-                                    .show();
-                                if yes == rfd::MessageDialogResult::Yes {
-                                    if let Ok(()) = sortwise::resolver::trash_single_path(&path) {
-                                        let mut removed = std::collections::HashSet::new();
-                                        removed.insert(path.clone());
-                                        crate::ui::results_panel::prune_paths_from_results(app, &removed);
-                                        app.clear_preview_cache();
-                                    }
-                                }
-                            }
-                        });
+                        if ui.add_enabled(current_idx > 0, egui::Button::new("← Previous")).clicked() {
+                            step = Some(current_idx - 1);
+                        }
+                        ui.label(RichText::new(format!("{} of {} matches", current_idx + 1, overlap_groups.len()))
+                            .size(12.0).color(crate::ui::style::pal().text_muted));
+                        if ui.add_enabled(current_idx + 1 < overlap_groups.len(), egui::Button::new("Next →")).clicked() {
+                            step = Some(current_idx + 1);
+                        }
+                        ui.add_space(8.0);
+                        let name = |p: &Option<PathBuf>| p.as_ref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "—".into());
+                        ui.label(RichText::new(format!("A: {}  ↔  B: {}", name(&item_a), name(&item_b)))
+                            .size(12.0).color(crate::ui::style::pal().text));
                     });
+                    if let Some(i) = step {
+                        app.twins_compare_pair = Some((folder_a.clone(), folder_b.clone(), i));
+                    }
+                    ui.add_space(6.0);
+
+                    // Trash the ticked copies of this match. Same confirm and last-copy guard as everywhere.
+                    let key = (folder_a.clone(), folder_b.clone());
+                    let mut sel = app.twins_trash_selections.get(&key).copied().unwrap_or((false, false));
+                    let mut trash_now = false;
+                    ui.horizontal(|ui| {
+                        let ca = ui.checkbox(&mut sel.0, "Trash A copy").changed();
+                        let cb = ui.checkbox(&mut sel.1, "Trash B copy").changed();
+                        if ca || cb {
+                            app.twins_trash_selections.insert(key.clone(), sel);
+                        }
+                        if crate::ui::style::secondary_button(ui, "Trash ticked copies").clicked() {
+                            trash_now = true;
+                        }
+                    });
+                    if trash_now {
+                        let mut picks = Vec::new();
+                        if sel.0 {
+                            picks.extend(item_a.clone());
+                        }
+                        if sel.1 {
+                            picks.extend(item_b.clone());
+                        }
+                        for path in picks {
+                            if is_last_copy(result, &path) {
+                                app.apply_errors = Some(format!("Kept {}: it is the last remaining copy.", path.display()));
+                                continue;
+                            }
+                            let yes = rfd::MessageDialog::new()
+                                .set_level(rfd::MessageLevel::Warning)
+                                .set_title("Trash duplicate file")
+                                .set_description(format!("Move\n{}\nto Trash?", path.display()))
+                                .set_buttons(rfd::MessageButtons::YesNo)
+                                .show();
+                            if yes == rfd::MessageDialogResult::Yes {
+                                let job_path = path.clone();
+                                app.spawn_job(
+                                    move || sortwise::resolver::trash_single_path(&job_path),
+                                    move |app, outcome| {
+                                        if outcome.is_ok() {
+                                            let removed = std::collections::HashSet::from([path]);
+                                            crate::ui::results_panel::prune_paths_from_results(app, &removed);
+                                            app.clear_preview_cache();
+                                        }
+                                    },
+                                );
+                            }
+                        }
+                        app.twins_trash_selections.remove(&key);
+                    }
+                    ui.add_space(4.0);
+
+                    // The dual pane lives inside this modal. It reads the mode, so it is drawn as
+                    // the dual pane for this frame only; the Duplicates page stays underneath.
+                    let outer_mode = app.mode;
+                    app.mode = crate::app::AppMode::DualPane;
+                    crate::ui::dual_panel::dual_panel(app, ui);
+                    app.mode = outer_mode;
                 }
             } else {
                 ui.label(RichText::new("Pairs of folders containing duplicate files. Percentage shows shared duplicate groups relative to the smaller folder's duplicate set. Use the (duplicate/total files) stats to identify exact mirror folders.").size(11.5).color(crate::ui::style::pal().text_muted));
@@ -689,18 +491,23 @@ fn trash_selected_twins(
     if yes == MessageDialogResult::Yes {
         let paths_vec: Vec<PathBuf> = to_trash.into_iter().collect();
 
-        match trash_batch(&paths_vec) {
-            Ok(trashed) => {
-                let paths_removed: std::collections::HashSet<PathBuf> = trashed.into_iter().collect();
-                crate::ui::results_panel::prune_paths_from_results(app, &paths_removed);
-                app.clear_preview_cache();
-                app.twins_trash_selections.clear();
-                app.apply_message = Some(format!("Removed {} duplicate file(s) in one batch.", paths_removed.len()));
-            }
-            Err(e) => {
-                app.apply_errors = Some(format!("Batch trash error: {}", e));
-            }
-        }
+        app.apply_message = Some(format!("Moving {} duplicate file(s) to Trash…", paths_vec.len()));
+        let job_paths = paths_vec.clone();
+        app.spawn_job(
+            move || trash_batch(&job_paths),
+            move |app, result| match result {
+                Ok(trashed) => {
+                    let paths_removed: std::collections::HashSet<PathBuf> = trashed.into_iter().collect();
+                    crate::ui::results_panel::prune_paths_from_results(app, &paths_removed);
+                    app.clear_preview_cache();
+                    app.twins_trash_selections.clear();
+                    app.apply_message = Some(format!("Removed {} duplicate file(s) in one batch.", paths_removed.len()));
+                }
+                Err(e) => {
+                    app.apply_errors = Some(format!("Batch trash error: {}", e));
+                }
+            },
+        );
     }
 }
 

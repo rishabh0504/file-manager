@@ -26,7 +26,7 @@ fn folder_rect(area: Rect) -> Rect {
 }
 
 /// Texture region that fills `target` without stretching (center crop).
-fn cover_uv(size: [usize; 2], target: Vec2) -> Rect {
+pub(crate) fn cover_uv(size: [usize; 2], target: Vec2) -> Rect {
     let (tw, th) = (size[0].max(1) as f32, size[1].max(1) as f32);
     let ratio = (target.x / target.y) / (tw / th);
     let (u, v) = if ratio >= 1.0 { (1.0, 1.0 / ratio) } else { (ratio, 1.0) };
@@ -116,6 +116,58 @@ pub fn folder_art(ui: &mut egui::Ui, size: Vec2, summary: Option<&FolderSummary>
         painter.text(flap.center(), Align2::CENTER_CENTER, label(summary, narrow), FontId::proportional(size), p.accent_on_soft);
     }
     response
+}
+
+/// Largest rect of the texture's aspect that fits inside `area`, centered (no cropping).
+pub(crate) fn fit_rect(size: [usize; 2], area: Rect) -> Rect {
+    let (tw, th) = (size[0].max(1) as f32, size[1].max(1) as f32);
+    let scale = (area.width() / tw).min(area.height() / th);
+    Rect::from_center_size(area.center(), vec2(tw * scale, th * scale))
+}
+
+/// Text with a soft dark shadow, readable over any picture without a backing box.
+pub(crate) fn shadow_text(painter: &egui::Painter, pos: Pos2, align: Align2, text: String, size: f32) {
+    let font = FontId::proportional(size);
+    painter.text(pos + vec2(1.0, 1.0), align, &text, font.clone(), Color32::from_black_alpha(220));
+    painter.text(pos + vec2(-0.5, 0.5), align, &text, font.clone(), Color32::from_black_alpha(140));
+    painter.text(pos, align, text, font, Color32::WHITE);
+}
+
+/// The folder's first picture, whole and uncropped, centered in `size`, with counts laid over it
+/// and no backing box. Returns true when a picture was drawn. Without one it draws the plain
+/// folder between `top` and `bottom` margins (room for a header and a details line) and returns false.
+pub fn folder_cover(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    summary: Option<&FolderSummary>,
+    sheets: &[Sheet],
+    top: f32,
+    bottom: f32,
+) -> bool {
+    let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let Some(sheet) = sheets.first() else {
+        if ui.is_rect_visible(area) {
+            let inner = Rect::from_min_max(area.min + vec2(0.0, top), area.max - vec2(0.0, bottom));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            folder_art(&mut child, inner.size(), summary, sheets);
+        }
+        return false;
+    };
+    if !ui.is_rect_visible(area) {
+        return true;
+    }
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    painter.rect_filled(area, Rounding::same(8.0), Color32::BLACK);
+    egui::Image::from_texture(egui::load::SizedTexture::new(sheet.texture, vec2(sheet.size[0] as f32, sheet.size[1] as f32)))
+        .rounding(Rounding::same(4.0))
+        .paint_at(ui, fit_rect(sheet.size, area));
+    if sheet.video {
+        play_badge(&painter, area.center(), 16.0);
+    }
+    if let Some(summary) = summary {
+        shadow_text(&painter, area.right_bottom() - vec2(10.0, 8.0), Align2::RIGHT_BOTTOM, label(summary, false), 12.5);
+    }
+    true
 }
 
 fn play_badge(painter: &egui::Painter, center: Pos2, radius: f32) {

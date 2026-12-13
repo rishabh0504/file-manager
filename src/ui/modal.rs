@@ -19,12 +19,11 @@ pub enum ModalSize {
     Narrow,
     /// Simple dialogs: 560 × 420, fixed.
     Standard,
-    /// Previews and comparisons: 880 × 600, fixed (clamped to 92% of the screen).
-    Wide,
     /// Folder contents and other browse-heavy views: 80% × 86% of the screen, never below 880 × 600
     /// and never past 92%. Scales with large displays instead of opening tiny.
     Large,
-    /// Media player: 96% of the window, so the picture gets the room. Pair with `show_bare`.
+    /// 96% of the window: the media player (pair with `show_bare`) and the folder twins view,
+    /// which needs the room for two dual panes.
     Screen,
 }
 
@@ -107,11 +106,6 @@ fn show_inner(
     window = match size {
         ModalSize::Narrow => window.resizable(false).default_width(460.0),
         ModalSize::Standard => window.resizable(false).fixed_size([560.0, 420.0]),
-        ModalSize::Wide => {
-            // Fixed, not resizable: content that wants more width would otherwise stretch the window.
-            let screen = ctx.screen_rect().size();
-            window.resizable(false).fixed_size([(880.0f32).min(screen.x * 0.92), (600.0f32).min(screen.y * 0.92)])
-        }
         ModalSize::Large => {
             let screen = ctx.screen_rect().size();
             let w = (screen.x * 0.8).max(880.0).min(screen.x * 0.92);

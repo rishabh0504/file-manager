@@ -18,6 +18,7 @@ impl SortwiseApp {
         self.explorer_filter.clear();
         self.explorer_last_filter.clear();
         self.explorer_loaded_dir = None;
+        self.explorer_entries.clear();
     }
 
     pub fn explorer_go_back(&mut self) {
@@ -33,6 +34,7 @@ impl SortwiseApp {
             self.explorer_filter.clear();
             self.explorer_last_filter.clear();
             self.explorer_loaded_dir = None;
+        self.explorer_entries.clear();
         }
     }
 
@@ -49,6 +51,7 @@ impl SortwiseApp {
             self.explorer_filter.clear();
             self.explorer_last_filter.clear();
             self.explorer_loaded_dir = None;
+        self.explorer_entries.clear();
         }
     }
 
@@ -122,8 +125,8 @@ impl SortwiseApp {
         }
 
         let show_hidden = self.explorer_show_hidden;
-        let mut to_stage: Vec<PathBuf> = Vec::new();
-        let mut folders_expanded = 0usize;
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut dirs: Vec<PathBuf> = Vec::new();
         for path in checked {
             let is_dir = self
                 .explorer_entries
@@ -132,13 +135,27 @@ impl SortwiseApp {
                 .map(|e| e.is_dir)
                 .unwrap_or_else(|| path.is_dir());
             if is_dir {
-                folders_expanded += 1;
-                to_stage.extend(collect_media_files_under(&path, show_hidden));
+                dirs.push(path);
             } else {
-                to_stage.push(path);
+                files.push(path);
             }
         }
+        let folders_expanded = dirs.len();
+        // Walking folders can take a long time: collect on a worker, stage on the UI thread.
+        self.spawn_job(
+            move || {
+                let mut to_stage = files;
+                for dir in &dirs {
+                    to_stage.extend(collect_media_files_under(dir, show_hidden));
+                }
+                to_stage
+            },
+            move |app, to_stage: Vec<PathBuf>| app.explorer_queue_add_paths(idx, to_stage, folders_expanded),
+        );
+    }
 
+    /// Stage collected paths into queue `idx` and report the result.
+    fn explorer_queue_add_paths(&mut self, idx: usize, to_stage: Vec<PathBuf>, folders_expanded: usize) {
         if idx >= self.explorer_queues.len() {
             return;
         }
@@ -375,6 +392,10 @@ impl SortwiseApp {
         if self.explorer_loaded_dir.as_ref() == Some(&self.explorer_dir) {
             return;
         }
+        // Already listing this folder: wait for the worker.
+        if self.explorer_listing.as_ref().is_some_and(|(d, _)| *d == self.explorer_dir) {
+            return;
+        }
         self.explorer_reload();
     }
 
@@ -382,15 +403,48 @@ impl SortwiseApp {
         self.navigation_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.thumbnail_loading.clear();
         self.explorer_error = None;
+        self.explorer_loaded_dir = None;
         // Folders mode always includes hidden child folders; other modes follow the setting.
         let show_hidden = self.explorer_show_hidden || self.explorer_view_mode == ExplorerViewMode::Folders;
-        let entries = list_dir(&self.explorer_dir, show_hidden).unwrap_or_else(|err| {
-            self.explorer_error = Some(err.to_string());
-            Vec::new()
-        });
-        self.explorer_entries = entries;
-        self.explorer_loaded_dir = Some(self.explorer_dir.clone());
-        self.explorer_sort_entries();
+        let dir = self.explorer_dir.clone();
+        self.explorer_list_seq += 1;
+        let seq = self.explorer_list_seq;
+        self.explorer_listing = Some((dir.clone(), seq));
+        // Listing a large folder can take a while: do it on a worker. The result goes back to
+        // the pane that asked for it, even if the user has switched panes since.
+        let slot = self.dual.live;
+        let job_dir = dir.clone();
+        self.spawn_job(
+            move || list_dir(&job_dir, show_hidden),
+            move |app, result| app.explorer_apply_listing(slot, dir, seq, result),
+        );
+    }
+
+    /// Apply a finished listing to pane `slot`, unless a newer request replaced it.
+    fn explorer_apply_listing(
+        &mut self,
+        slot: usize,
+        dir: PathBuf,
+        seq: u64,
+        result: std::io::Result<Vec<ExplorerEntry>>,
+    ) {
+        let before = self.dual.live;
+        self.bring_live(slot);
+        if self.explorer_listing.as_ref() == Some(&(dir.clone(), seq)) {
+            self.explorer_listing = None;
+            if self.explorer_dir == dir {
+                match result {
+                    Ok(entries) => self.explorer_entries = entries,
+                    Err(err) => {
+                        self.explorer_error = Some(err.to_string());
+                        self.explorer_entries = Vec::new();
+                    }
+                }
+                self.explorer_loaded_dir = Some(dir);
+                self.explorer_sort_entries();
+            }
+        }
+        self.bring_live(before);
     }
 
     pub fn explorer_sort_entries(&mut self) {
@@ -456,8 +510,15 @@ impl SortwiseApp {
         let zip_path = zip.to_path_buf();
         let worker_dest = dest.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.extract_cancel = std::sync::Arc::clone(&cancel);
         std::thread::spawn(move || {
-            let _ = tx.send(run_unzip(&zip_path, &worker_dest));
+            let result = run_unzip(&zip_path, &worker_dest, &cancel);
+            // A failed extract removes its own partial folder here, off the UI thread.
+            if result.is_err() {
+                let _ = std::fs::remove_dir_all(&worker_dest);
+            }
+            let _ = tx.send(result);
         });
         self.extract_rx = Some((rx, zip.to_path_buf(), dest));
         let name = zip.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -483,8 +544,7 @@ impl SortwiseApp {
                 self.extract_banner = Some(ExtractBanner { zip, dest, dir: self.explorer_dir.clone() });
             }
             Err(e) => {
-                // Only our own new folder is removed; the archive is untouched.
-                let _ = std::fs::remove_dir_all(&dest);
+                // The worker already removed the partial folder it created; the archive is untouched.
                 self.explorer_status = Some(format!("Extract failed: {e}"));
             }
         }
@@ -494,7 +554,7 @@ impl SortwiseApp {
 }
 
 /// Run the platform unzip into `dest` (a new, empty folder).
-fn run_unzip(zip: &Path, dest: &Path) -> Result<(), String> {
+fn run_unzip(zip: &Path, dest: &Path, cancel: &std::sync::atomic::AtomicBool) -> Result<(), String> {
     #[cfg(windows)]
     let status = {
         let q = |p: &Path| p.display().to_string().replace('\'', "''");
@@ -504,7 +564,7 @@ fn run_unzip(zip: &Path, dest: &Path) -> Result<(), String> {
                 "-Command",
                 &format!("Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force", q(zip), q(dest)),
             ])
-            .status()
+            .spawn()
     };
     #[cfg(not(windows))]
     let status = std::process::Command::new("/usr/bin/unzip")
@@ -513,7 +573,8 @@ fn run_unzip(zip: &Path, dest: &Path) -> Result<(), String> {
         .arg(zip)
         .arg("-d")
         .arg(dest)
-        .status();
+        .spawn();
+    let status = status.and_then(|child| wait_cancellable(child, cancel));
     match status {
         // unzip exit 1 = finished with warnings; the files are extracted.
         Ok(s) if s.success() || (cfg!(not(windows)) && s.code() == Some(1)) => Ok(()),
@@ -562,4 +623,21 @@ fn sort_entries(entries: &mut [ExplorerEntry], key: ExplorerSortKey, asc: bool) 
             ord.reverse()
         }
     });
+}
+
+/// Wait for `child`. When `cancel` is set, kill it and report the exit it leaves behind.
+fn wait_cancellable(
+    mut child: std::process::Child,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = child.kill();
+            return child.wait();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }

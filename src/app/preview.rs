@@ -83,6 +83,21 @@ impl SortwiseApp {
 
     pub fn folder_modal_reload(&mut self) {
         let Some(path) = self.folder_modal_path.clone() else { return };
+        let job_path = path.clone();
+        self.spawn_job(
+            move || Self::read_folder_for_modal(&job_path),
+            move |app, entries| {
+                // Ignore the result if the modal has moved to another folder meanwhile.
+                if app.folder_modal_path.as_ref() == Some(&path) {
+                    app.folder_modal_entries = entries;
+                    app.folder_modal_loaded_path = Some(path);
+                }
+            },
+        );
+    }
+
+    /// Read and sort one folder for the Folder Contents modal. Runs on a worker.
+    fn read_folder_for_modal(path: &std::path::Path) -> Vec<ExplorerEntry> {
         let mut entries = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&path) {
             for e in rd.flatten() {
@@ -110,8 +125,7 @@ impl SortwiseApp {
                 a.name.to_lowercase().cmp(&b.name.to_lowercase())
             }
         });
-        self.folder_modal_entries = entries;
-        self.folder_modal_loaded_path = Some(path);
+        entries
     }
 
     pub fn folder_modal_prev(&mut self) {
@@ -154,6 +168,14 @@ impl SortwiseApp {
     /// Replace the scan result. Bumps the results epoch and drops any pending
     /// bulk action, since its plan was computed against the old result.
     pub fn set_last_result(&mut self, result: Option<ScanResult>) {
+        // Folder pairs and their trash ticks always describe the result on screen: full, partial
+        // or none. Ticks from an earlier result must never reach the new one's folders.
+        self.folder_overlap = result
+            .as_ref()
+            .map(|r| crate::ui::folder_intelligence::compute_folder_overlap(r))
+            .unwrap_or_default();
+        self.twins_trash_selections.clear();
+        self.twins_shown = None;
         self.last_result = result.map(Arc::new);
         self.results_epoch = self.results_epoch.wrapping_add(1);
         self.pending_action = None;

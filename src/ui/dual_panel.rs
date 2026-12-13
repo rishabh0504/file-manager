@@ -71,7 +71,8 @@ fn shortcuts(app: &mut SortwiseApp, ctx: &egui::Context) {
         || app.folder_modal_open
         || app.pending_action.is_some()
         || app.movable_queue_open
-        || app.explorer_queue_view_open;
+        || app.explorer_queue_view_open
+        || app.dedupe_twins_modal_open;
     if covered || ctx.wants_keyboard_input() {
         return;
     }

@@ -4,6 +4,8 @@ pub mod icons;
 pub mod list_focus;
 pub mod marquee;
 pub mod modal;
+pub mod rename_dialog;
+pub mod access_dialog;
 pub mod explorer_panel;
 #[cfg(feature = "mpv")]
 pub mod mpv_player;

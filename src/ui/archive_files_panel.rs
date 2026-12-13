@@ -78,7 +78,7 @@ pub fn archive_files_progress_panel(app: &mut SortwiseApp, ui: &mut egui::Ui, ct
 
         ui.add_space(24.0);
         if ui.button(RichText::new("\u{E4F6} Cancel scan").strong().color(crate::ui::style::pal().danger_on_soft)).clicked() {
-            app.token.cancel();
+            app.archive_token.cancel();
         }
     });
     ctx.request_repaint_after(std::time::Duration::from_millis(100));

@@ -278,9 +278,14 @@ impl SortwiseApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.movable_move_rx = Some(rx);
         let progress = Arc::clone(&self.movable_move_progress);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.movable_cancel = Arc::clone(&cancel);
         std::thread::spawn(move || {
             let mut results = Vec::with_capacity(total);
             for (i, (path, target, was_dir)) in jobs.into_iter().enumerate() {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
                 if let Ok(mut p) = progress.lock() {
                     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     *p = (i, total, name);
@@ -390,18 +395,23 @@ impl SortwiseApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.explorer_queue_submit_rx = Some(rx);
         let progress = std::sync::Arc::clone(&self.explorer_queue_submit_progress);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.queue_cancel = Arc::clone(&cancel);
 
         std::thread::spawn(move || {
             let mut success_count = 0;
             let mut fail_count = 0;
             let mut current_idx = 0;
 
-            for (target_dir, items) in queue_snapshots {
+            'queues: for (target_dir, items) in queue_snapshots {
                 if !target_dir.is_dir() {
                     let _ = std::fs::create_dir_all(&target_dir);
                 }
 
                 for p in items {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        break 'queues;
+                    }
                     let fname = p
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())

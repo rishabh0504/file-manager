@@ -29,6 +29,7 @@ enum Act {
     OpenDefault(PathBuf),
     Reveal(PathBuf),
     Trash(PathBuf),
+    Rename(PathBuf),
     Extract(PathBuf),
     NewFolder,
     Refresh,
@@ -727,7 +728,7 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                         .id_salt("explorer_files")
-                        .drag_to_scroll(app.mode != AppMode::DualPane);
+                        .drag_to_scroll(false);
                     if scroll_now {
                         let row = rows.iter().position(|r| matches!(r, DisplayRow::Item(i) if Some(*i) == focus_idx));
                         area = area.vertical_scroll_offset(list_focus::row_offset(ui, row, rows.len(), LIST_ROW_H, table_h));
@@ -747,7 +748,7 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                         .id_salt("explorer_files")
-                        .drag_to_scroll(app.mode != AppMode::DualPane);
+                        .drag_to_scroll(false);
                     if scroll_now {
                         let row = visible.iter().position(|&i| Some(i) == focus_idx);
                         area = area.vertical_scroll_offset(list_focus::row_offset(ui, row, visible.len(), LIST_ROW_H, table_h));
@@ -778,7 +779,7 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                         .id_salt("explorer_files")
-                        .drag_to_scroll(app.mode != AppMode::DualPane);
+                        .drag_to_scroll(false);
                     if scroll_now {
                         let row = visible.iter().position(|&i| Some(i) == focus_idx).map(|n| n / cols);
                         area = area.vertical_scroll_offset(list_focus::row_offset(ui, row, total_grid_rows, GRID_ROW_H, table_h));
@@ -808,7 +809,7 @@ fn file_table(app: &mut SortwiseApp, ui: &mut egui::Ui, act: &mut Option<Act>, t
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                         .id_salt("explorer_files")
-                        .drag_to_scroll(app.mode != AppMode::DualPane);
+                        .drag_to_scroll(false);
                     if scroll_now {
                         area = area.vertical_scroll_offset(0.0);
                     }
@@ -857,10 +858,12 @@ const TILE_W: f32 = 210.0;
 const TILE_PREVIEW_H: f32 = 220.0;
 /// Top row of a grid tile: checkbox, name, queue dropdown.
 const TILE_HEADER_H: f32 = 30.0;
+/// Details line under a picture-less tile's icon.
+const TILE_FOOTER_H: f32 = 22.0;
 /// Whole tile: preview, name/size label, and the queue dropdown row (30 px) at the bottom.
 /// Sized for a file tile with the recursive-search checkbox row too: 180 + 44 label + 30 picker,
 /// plus ~23 px checkbox row and 3 px item spacing per gap (egui default spacing y = 3).
-const TILE_H: f32 = TILE_HEADER_H + TILE_PREVIEW_H + 8.0;
+const TILE_H: f32 = TILE_HEADER_H + TILE_PREVIEW_H;
 
 fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Option<Act>, tile_w: f32) {
     let e = app.explorer_entries[idx].clone();
@@ -889,45 +892,80 @@ fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Optio
         .show(ui, |ui| {
             ui.set_width(tile_w);
             ui.set_height(TILE_H);
-            ui.vertical(|ui| {
-                // Header: checkbox, name and queue dropdown share one row, so the preview below
-                // gets the rest of the tile.
-                let show_check = app.explorer_is_recursive_search || app.mode == AppMode::DualPane;
-                let picker_w = 96.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(tile_w, TILE_HEADER_H),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        // Right edge: dropdown.
-                        ui.add_space(6.0);
+            // The picture fills the whole tile; header and details are laid over it.
+            let card = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(tile_w, TILE_H));
+            let picture = draw_tile_cover(app, ui, egui::vec2(tile_w, TILE_H), &e);
+            let painter = ui.painter().clone();
+
+            // Bottom-left: size and date, no backing box.
+            let mut info = Vec::new();
+            if !e.is_dir {
+                info.push(format_bytes(e.size));
+            }
+            if let Some(t) = e.modified {
+                info.push(chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d").to_string());
+            }
+            if !info.is_empty() {
+                let at = card.left_bottom() + egui::vec2(10.0, -6.0);
+                if picture {
+                    crate::ui::folder_art::shadow_text(&painter, at, egui::Align2::LEFT_BOTTOM, info.join(" · "), 11.5);
+                } else {
+                    painter.text(
+                        at,
+                        egui::Align2::LEFT_BOTTOM,
+                        info.join(" · "),
+                        egui::FontId::proportional(11.5),
+                        crate::ui::style::pal().text_muted,
+                    );
+                }
+            }
+
+            // Top: checkbox + name on the left, queue dropdown on the right, on a translucent strip.
+            let header = egui::Rect::from_min_size(card.min, egui::vec2(tile_w, TILE_HEADER_H));
+            if picture {
+                painter.rect_filled(
+                    header,
+                    egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 },
+                    egui::Color32::from_black_alpha(120),
+                );
+            }
+            let name_color = if picture { egui::Color32::WHITE } else { crate::ui::style::pal().text };
+            let show_check = app.explorer_is_recursive_search || app.mode == AppMode::DualPane;
+            let picker_w = 96.0;
+            ui.allocate_new_ui(
+                egui::UiBuilder::new()
+                    .max_rect(header)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                |ui| {
+                    ui.add_space(6.0);
+                    // No queues and nothing staged: the dropdown would have nothing to offer.
+                    if !app.explorer_queues.is_empty()
+                        || app.explorer_files_stage_of(&e.path) != crate::app::FilesStage::None
+                    {
                         picker_rect = Some(crate::ui::recursive_files_panel::item_queue_picker(
                             app,
                             ui,
                             &e.path,
                             picker_w,
                         ));
-                        // Left: checkbox, then the name filling the space that is left.
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add_space(6.0);
-                            if show_check {
-                                checkbox_clicked = tick_box(app, ui, idx, &e.path, act);
-                            }
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&e.name)
-                                        .strong()
-                                        .color(crate::ui::style::pal().text)
-                                        .size(11.5),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    },
-                );
-                ui.allocate_ui(egui::vec2(tile_w, TILE_PREVIEW_H), |ui| {
-                    draw_preview_or_icon(app, ui, egui::vec2(tile_w, TILE_PREVIEW_H), &e);
-                });
-            });
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        if show_check {
+                            checkbox_clicked = tick_box(app, ui, idx, &e.path, act);
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&e.name)
+                                    .strong()
+                                    .color(name_color)
+                                    .size(11.5),
+                            )
+                            .truncate(),
+                        );
+                    });
+                },
+            );
         });
     });
 
@@ -960,15 +998,6 @@ fn tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, act: &mut Optio
     };
     let breakdown = if e.is_dir { folder_breakdown(app, &e.path) } else { String::new() };
     resp.on_hover_text(hover_text + &breakdown);
-}
-
-fn elide(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max - 1).collect();
-        format!("{head}…")
-    }
 }
 
 fn empty_state(app: &mut SortwiseApp, ui: &mut egui::Ui) {
@@ -1268,6 +1297,10 @@ fn item_interactions(resp: &egui::Response, idx: usize, e: &ExplorerEntry, stage
             *act = Some(Act::Reveal(e.path.clone()));
             ui.close_menu();
         }
+        if ui.button("Rename").clicked() {
+            *act = Some(Act::Rename(e.path.clone()));
+            ui.close_menu();
+        }
         ui.separator();
         if ui.button("Move to Trash").clicked() {
             *act = Some(Act::Trash(e.path.clone()));
@@ -1545,44 +1578,47 @@ pub fn player_window(app: &mut SortwiseApp, ctx: &egui::Context) {
                                     None
                                 };
                                 app.clear_preview_cache();
-                                match trash_single_path(&path) {
-                                    Ok(()) => {
-                                        app.explorer_status =
-                                            Some(format!("Moved “{trash_name}” to Trash."));
-                                        // Targeted in-place removal: do not reload/re-scan entire directory
-                                        app.explorer_entries.retain(|e| e.path != path);
-                                        if app.folder_modal_open {
-                                            app.folder_modal_entries.retain(|e| e.path != path);
-                                        }
-                                        app.thumbnail_cache.remove(&path);
-                                        app.thumbnail_loading.remove(&path);
-
-                                        if let Some(next_p) = next_preview {
-                                            app.explorer_selected =
-                                                app.explorer_entries.iter().position(|e| e.path == next_p);
-                                            app.explorer_open_preview(next_p.clone());
-                                            #[cfg(feature = "mpv")]
-                                            {
-                                                if crate::ui::preview::is_video_path(&next_p) {
-                                                    ensure_mpv(app, ctx, &next_p);
-                                                } else {
-                                                    super::results_panel::update_preview(ctx, app, &next_p, 0);
+                                let job_path = path.clone();
+                                let done_path = path.clone();
+                                let ctx_done = ctx.clone();
+                                app.explorer_status = Some(format!("Moving “{trash_name}” to Trash…"));
+                                app.spawn_job(
+                                    move || trash_single_path(&job_path),
+                                    move |app, result| match result {
+                                        Ok(()) => {
+                                            app.explorer_status = Some(format!("Moved “{trash_name}” to Trash."));
+                                            // Targeted in-place removal: do not reload/re-scan entire directory
+                                            app.explorer_entries.retain(|e| e.path != done_path);
+                                            if app.folder_modal_open {
+                                                app.folder_modal_entries.retain(|e| e.path != done_path);
+                                            }
+                                            app.thumbnail_cache.remove(&done_path);
+                                            app.thumbnail_loading.remove(&done_path);
+                                            match next_preview {
+                                                Some(next_p) => {
+                                                    app.explorer_selected = app.explorer_entries.iter().position(|e| e.path == next_p);
+                                                    app.explorer_open_preview(next_p.clone());
+                                                    #[cfg(feature = "mpv")]
+                                                    {
+                                                        if crate::ui::preview::is_video_path(&next_p) {
+                                                            ensure_mpv(app, &ctx_done, &next_p);
+                                                        } else {
+                                                            super::results_panel::update_preview(&ctx_done, app, &next_p, 0);
+                                                        }
+                                                    }
+                                                    #[cfg(not(feature = "mpv"))]
+                                                    {
+                                                        super::results_panel::update_preview(&ctx_done, app, &next_p, 0);
+                                                    }
                                                 }
+                                                None => app.close_explorer_preview(),
                                             }
-                                            #[cfg(not(feature = "mpv"))]
-                                            {
-                                                super::results_panel::update_preview(ctx, app, &next_p, 0);
-                                            }
-                                        } else {
-                                            app.close_explorer_preview();
+                                            ctx_done.request_repaint();
                                         }
-                                        ctx.request_repaint();
-                                        return;
-                                    }
-                                    Err(e) => {
-                                        app.explorer_status = Some(format!("Trash failed: {e}"));
-                                    }
-                                }
+                                        Err(e) => app.explorer_status = Some(format!("Trash failed: {e}")),
+                                    },
+                                );
+                                ctx.request_repaint();
                             }
                             if let Some(i) = cur {
                                 ui.add_space(6.0);
@@ -1768,7 +1804,7 @@ pub fn player_window(app: &mut SortwiseApp, ctx: &egui::Context) {
     if let Some(secs) = seek_to {
         // Restart the decoder at the requested offset.
         app.preview_texture = None;
-        app.inline_video = crate::ui::video_inline::InlineVideoDecoder::spawn_at(&path, secs).ok();
+        app.start_inline_video(path.to_path_buf(), secs);
     }
 
     if let Some(next) = goto {
@@ -1942,7 +1978,7 @@ fn toggle_inline_playback(app: &mut SortwiseApp, ctx: &egui::Context, path: &std
         #[cfg(not(feature = "mpv"))]
         {
             let _ = ctx;
-            app.inline_video = crate::ui::video_inline::InlineVideoDecoder::try_spawn(path).ok();
+            app.start_inline_video(path.to_path_buf(), 0.0);
         }
     }
 }
@@ -3248,6 +3284,7 @@ fn apply_action(app: &mut SortwiseApp, act: Option<Act>) {
         Act::NewFolder => app.explorer_new_folder(),
         Act::Refresh => app.explorer_reload(),
         Act::Sort(k) => app.explorer_set_sort(k),
+        Act::Rename(p) => app.rename_start(p),
         Act::Trash(p) => {
             let size = app.explorer_entries.iter().find(|e| e.path == p).map(|e| e.size).unwrap_or(0);
             queue_trash(app, vec![(p, size)]);
@@ -3442,6 +3479,27 @@ fn draw_sky_blue_icon(ui: &mut egui::Ui, size: egui::Vec2, cat: Cat) {
     }
 }
 
+/// A tile's picture across the whole tile: folder cover, or the thumbnail fitted whole.
+/// Returns true when a real picture fills the tile (details then go over it in white).
+fn draw_tile_cover(app: &mut SortwiseApp, ui: &mut egui::Ui, size: egui::Vec2, e: &ExplorerEntry) -> bool {
+    let cat = category(e);
+    if cat == Cat::Folder {
+        return draw_folder(app, ui, size, &e.path, e.modified, true);
+    }
+    if cat == Cat::Image || cat == Cat::Video {
+        if let Some(tex) = thumbnail(app, &e.path) {
+            let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            ui.painter().rect_filled(area, egui::Rounding::same(8.0), egui::Color32::BLACK);
+            egui::Image::from_texture(SizedTexture::from_handle(&tex))
+                .rounding(egui::Rounding::same(4.0))
+                .paint_at(ui, crate::ui::folder_art::fit_rect(tex.size(), area));
+            return true;
+        }
+    }
+    draw_preview_or_icon(app, ui, size, e);
+    false
+}
+
 pub(crate) fn draw_preview_or_icon(
     app: &mut SortwiseApp,
     ui: &mut egui::Ui,
@@ -3450,7 +3508,7 @@ pub(crate) fn draw_preview_or_icon(
 ) {
     let cat = category(e);
     if cat == Cat::Folder && size.x > 50.0 {
-        draw_folder(app, ui, size, &e.path, e.modified);
+        draw_folder(app, ui, size, &e.path, e.modified, false);
         return;
     }
     if cat == Cat::Image || cat == Cat::Video {
@@ -3586,7 +3644,8 @@ pub(crate) fn draw_folder(
     size: egui::Vec2,
     dir: &std::path::Path,
     modified: Option<SystemTime>,
-) {
+    full: bool,
+) -> bool {
     let visible = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size));
     let mut summary = None;
     let mut sheets = Vec::new();
@@ -3620,10 +3679,16 @@ pub(crate) fn draw_folder(
         }
         summary = found;
     }
-    folder_art(ui, size, summary.as_deref(), &sheets);
+    let picture = if full {
+        crate::ui::folder_art::folder_cover(ui, size, summary.as_deref(), &sheets, TILE_HEADER_H, TILE_FOOTER_H)
+    } else {
+        folder_art(ui, size, summary.as_deref(), &sheets);
+        false
+    };
     if waiting {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
+    picture
 }
 
 /// Hover text line saying what a folder holds, once known.

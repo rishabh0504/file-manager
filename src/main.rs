@@ -801,6 +801,204 @@ mod gui_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A running duplicate scan comes back to its progress page on every return to its mode, even
+    /// after the user browsed partial results.
+    #[test]
+    fn returning_to_a_running_scan_shows_its_progress() {
+        use crate::app::{AppMode, AppView, SortwiseApp};
+        let mut app = SortwiseApp::default();
+        app.set_mode(AppMode::Dedupe);
+        app.start_scan();
+        app.set_mode(AppMode::Explorer);
+        app.set_mode(AppMode::Dedupe);
+        assert_eq!(app.view, AppView::Scanning, "return to a running scan shows progress");
+        app.show_live_results();
+        assert_eq!(app.view, AppView::Results, "browsing partial results");
+        app.set_mode(AppMode::Explorer);
+        app.set_mode(AppMode::Dedupe);
+        assert_eq!(app.view, AppView::Scanning, "leaving and returning goes back to progress");
+        app.token.cancel();
+    }
+
+    /// Folder twins follow the result on screen: starting a new scan or leaving results drops the
+    /// old pairs and the trash ticks made on them.
+    #[test]
+    fn folder_twins_state_follows_the_result() {
+        use crate::app::SortwiseApp;
+        use std::path::PathBuf;
+        let mut app = SortwiseApp::default();
+        let key = (PathBuf::from("/a"), PathBuf::from("/b"));
+        app.twins_trash_selections.insert(key.clone(), (true, false));
+        app.set_last_result(None);
+        assert!(app.twins_trash_selections.is_empty(), "ticks from an old result are dropped");
+        assert!(app.folder_overlap.is_empty());
+    }
+
+    /// A trash that is cancelled before it starts moves nothing and reports no error.
+    #[test]
+    fn cancelled_trash_moves_nothing() {
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let paths = vec![PathBuf::from("/definitely/not/here/sortwise")];
+        assert_eq!(sortwise::resolver::trash_batch_cancellable(&paths, &cancel), Ok(vec![]));
+    }
+
+    /// Compare A→B starts the duplicate pipeline: its progress must show in Compare, not Duplicates.
+    #[test]
+    fn compare_scan_shows_its_progress_in_compare_mode() {
+        use crate::app::{AppMode, AppView, SortwiseApp};
+        let mut app = SortwiseApp::default();
+        app.set_mode(AppMode::CompareSourceDest);
+        app.start_scan();
+        assert_eq!(app.view, AppView::Scanning, "Compare must show the running scan");
+        app.set_mode(AppMode::Dedupe);
+        assert_eq!(app.view, AppView::Scan, "Duplicates is untouched by a Compare scan");
+        app.set_mode(AppMode::CompareSourceDest);
+        assert_eq!(app.view, AppView::Scanning);
+        app.token.cancel();
+    }
+
+    /// A duplicate scan keeps its own view while another mode is on screen, and shows it again on
+    /// return. Entering another mode must not reset it.
+    #[test]
+    fn scan_view_survives_switching_modes() {
+        use crate::app::{AppMode, AppView, SortwiseApp};
+        let mut app = SortwiseApp::default();
+        app.set_mode(AppMode::Dedupe);
+        app.set_view_of(AppMode::Dedupe, AppView::Scanning);
+        app.set_mode(AppMode::Explorer);
+        app.set_mode(AppMode::CompareSourceDest);
+        app.set_mode(AppMode::EmptyFolders);
+        assert_eq!(app.view, AppView::Scan, "a new mode starts on its own scan page");
+        // A scan that finishes while another mode is on screen lands in its own mode.
+        app.set_view_of(AppMode::Dedupe, AppView::Results);
+        assert_eq!(app.view, AppView::Scan);
+        app.set_mode(AppMode::Dedupe);
+        assert_eq!(app.view, AppView::Results, "returning shows the finished scan");
+        app.set_mode(AppMode::Explorer);
+        app.set_view_of(AppMode::Dedupe, AppView::Scanning);
+        app.set_mode(AppMode::Dedupe);
+        assert_eq!(app.view, AppView::Scanning, "returning shows the running scan");
+    }
+
+    /// Rectangle selection in the single Explorer and in the Dual pane, in every view, and over a
+    /// long folder where the drag has to auto-scroll to the bottom edge.
+    #[test]
+    fn marquee_works_in_explorer_and_dual_every_view() {
+        use crate::app::{AppMode, ExplorerViewMode as View, SortwiseApp};
+        use eframe::egui::{Event, PointerButton, Pos2, Rect};
+        let base = std::env::temp_dir().join(format!("sfm_marquee_all_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let few = base.join("few");
+        let many = base.join("many");
+        for i in 0..4 {
+            std::fs::create_dir_all(few.join(format!("d{i}"))).unwrap();
+        }
+        for i in 0..200 {
+            std::fs::create_dir_all(many.join(format!("d{i:03}"))).unwrap();
+        }
+        std::fs::create_dir_all(base.join("other")).unwrap();
+        let none = Modifiers::default();
+
+        // One app + context per case; `dual` picks the layout, `dir` the folder.
+        let make = |dual: bool, dir: &PathBuf, view: View| {
+            let mut app = SortwiseApp::default();
+            app.mode = if dual { AppMode::DualPane } else { AppMode::Explorer };
+            app.explorer_dir = dir.clone();
+            app.explorer_view_mode = view;
+            if dual {
+                app.dual_ensure_loaded();
+                app.dual_navigate(1, base.join("other"));
+            }
+            (app, egui::Context::default())
+        };
+        let run = |dual: bool, app: &mut SortwiseApp, ctx: &egui::Context, events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1100.0, 1000.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if dual {
+                        crate::ui::dual_panel::dual_panel(app, ui)
+                    } else {
+                        crate::ui::explorer_main_panel(app, ui)
+                    }
+                });
+            });
+        };
+        let picked = |dual: bool, app: &mut SortwiseApp| -> Vec<PathBuf> {
+            if dual { app.dual_ticked(0) } else { app.explorer_multi.iter().cloned().collect() }
+        };
+        let ticked = |dual: bool, app: &mut SortwiseApp| picked(dual, app).len();
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: none };
+
+        for dual in [false, true] {
+            for view in [View::List, View::Grid, View::Folders] {
+                let (mut app, ctx) = make(dual, &few, view);
+                run(dual, &mut app, &ctx, vec![]);
+                run(dual, &mut app, &ctx, vec![]);
+                // Press low on empty space, drag up over every entry, release. The single Explorer
+                // has the sidebar on the left, so its content starts further right.
+                let (from, to) = if dual {
+                    (Pos2::new(480.0, 850.0), Pos2::new(24.0, 110.0))
+                } else {
+                    (Pos2::new(1040.0, 900.0), Pos2::new(10.0, 110.0))
+                };
+                run(dual, &mut app, &ctx, vec![Event::PointerMoved(from)]);
+                run(dual, &mut app, &ctx, vec![button(from, true)]);
+                for _ in 0..4 {
+                    run(dual, &mut app, &ctx, vec![Event::PointerMoved(from.lerp(to, 0.5))]);
+                    run(dual, &mut app, &ctx, vec![Event::PointerMoved(to)]);
+                }
+                run(dual, &mut app, &ctx, vec![button(to, false)]);
+                run(dual, &mut app, &ctx, vec![]);
+                assert_eq!(ticked(dual, &mut app), 4, "dual={dual} {view:?}: drag over everything");
+                assert!(!app.folder_modal_open, "dual={dual} {view:?}: a drag never opens a folder");
+                if dual {
+                    // Marquee inside the left pane makes it the active pane, as a click does.
+                    assert_eq!(app.dual.active, 0, "{view:?}: drag in left pane must activate it");
+                    // A click on empty space in the right pane activates that pane, and only it.
+                    let right = Pos2::new(800.0, 900.0);
+                    run(dual, &mut app, &ctx, vec![Event::PointerMoved(right)]);
+                    run(dual, &mut app, &ctx, vec![button(right, true)]);
+                    run(dual, &mut app, &ctx, vec![button(right, false)]);
+                    run(dual, &mut app, &ctx, vec![]);
+                    assert_eq!(app.dual.active, 1, "{view:?}: click in right pane must activate it");
+                    assert_eq!(ticked(dual, &mut app), 4, "{view:?}: clicking the other pane must keep the left ticks");
+                }
+            }
+        }
+
+        // Hold at the bottom edge: the list must keep selecting as it scrolls, in every case.
+        for (dual, view) in [(false, View::List), (false, View::Grid), (true, View::List), (true, View::Grid)] {
+            let (mut app, ctx) = make(dual, &many, view);
+            run(dual, &mut app, &ctx, vec![]);
+            run(dual, &mut app, &ctx, vec![]);
+            // Down the whole width: every column of a grid, not just the first.
+            let (from, to) = (Pos2::new(200.0, 220.0), Pos2::new(1000.0, 995.0));
+            run(dual, &mut app, &ctx, vec![Event::PointerMoved(from)]);
+            run(dual, &mut app, &ctx, vec![button(from, true)]);
+            for _ in 0..150 {
+                run(dual, &mut app, &ctx, vec![Event::PointerMoved(to)]);
+            }
+            run(dual, &mut app, &ctx, vec![button(to, false)]);
+            run(dual, &mut app, &ctx, vec![]);
+            // Names are d000..d199: the selection must run unbroken from the top and go well past
+            // the first screen. Grids have fewer columns, so compare against the row count, not 200.
+            let mut nums: Vec<usize> = picked(dual, &mut app)
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy()[1..].parse().unwrap())
+                .collect();
+            nums.sort_unstable();
+            let n = nums.len();
+            assert!(n >= 30, "dual={dual} {view:?}: edge-drag selected only {n} of 200");
+            assert_eq!(nums[n - 1] - nums[0] + 1, n, "dual={dual} {view:?}: gap in the selection");
+
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// A click on a file name in either pane opens the preview on that pane's file.
     #[test]
     fn dual_panes_open_the_preview_and_it_follows_the_clicked_pane() {

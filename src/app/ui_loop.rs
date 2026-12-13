@@ -82,9 +82,16 @@ impl eframe::App for SortwiseApp {
         self.poll_movable_move();
         self.poll_dual_move();
         self.poll_extract();
+        self.poll_bg_jobs();
+        if !self.access_checked {
+            self.access_check();
+        }
+        // New drives are asked for when they appear, so keep looking at /Volumes.
+        self.access_watch();
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
 
         // Keep repainting while a move is in progress so the progress bar updates
-        if self.archive_files_moving || self.explorer_queue_submitting || self.movable_moving || self.dual_moving() || self.extract_rx.is_some() {
+        if self.archive_files_moving || self.explorer_queue_submitting || self.movable_moving || self.dual_moving() || self.extract_rx.is_some() || self.bg_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
@@ -94,10 +101,8 @@ impl eframe::App for SortwiseApp {
         if self.result_rx.is_some() {
             self.poll_result();
         }
-        if self.view == AppView::Scanning {
-            self.poll_empty_folders_result();
-            self.poll_archive_files_result();
-        }
+        self.poll_empty_folders_result();
+        self.poll_archive_files_result();
         if self.mode == AppMode::Explorer {
             self.explorer_ensure_loaded();
         }
@@ -210,6 +215,8 @@ impl eframe::App for SortwiseApp {
                 }
                 // Render global player modal globally so it functions in all modes/views
                 crate::ui::folder_contents_modal(self, ctx);
+                crate::ui::rename_dialog::rename_dialog(self, ctx);
+                crate::ui::access_dialog::access_dialog(self, ctx);
                 crate::ui::player_window(self, ctx);
                 crate::ui::confirm_pending_action(self, ctx);
             });

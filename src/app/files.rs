@@ -84,13 +84,20 @@ impl SortwiseApp {
     /// Drop every listed file that no longer exists on disk. Called after folder-queue submits,
     /// which move many files at once.
     pub fn explorer_files_prune_missing(&mut self) {
-        let before = self.explorer_files.len();
-        self.explorer_files.retain(|f| f.path.exists());
-        let remaining: HashSet<&PathBuf> = self.explorer_files.iter().map(|f| &f.path).collect();
-        self.explorer_files_checked.retain(|p| remaining.contains(p));
-        if self.explorer_files.len() != before {
-            self.explorer_files_gen += 1;
-        }
+        // One stat per file: on a network drive that is slow enough to freeze the window.
+        let paths: Vec<PathBuf> = self.explorer_files.iter().map(|f| f.path.clone()).collect();
+        self.spawn_job(
+            move || paths.into_iter().filter(|p| p.exists()).collect::<HashSet<PathBuf>>(),
+            move |app, alive| {
+                let before = app.explorer_files.len();
+                app.explorer_files.retain(|f| alive.contains(&f.path));
+                let remaining: HashSet<&PathBuf> = app.explorer_files.iter().map(|f| &f.path).collect();
+                app.explorer_files_checked.retain(|p| remaining.contains(p));
+                if app.explorer_files.len() != before {
+                    app.explorer_files_gen += 1;
+                }
+            },
+        );
     }
 
     /// Files view: stage files. `Some(name)` adds them to that folder queue's items (Folder

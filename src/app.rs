@@ -16,6 +16,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod access;
+mod bg;
 mod dual;
 mod explorer;
 mod focus;
@@ -27,6 +29,7 @@ mod preview;
 mod scan;
 mod staging;
 mod types;
+mod rename;
 mod ui_loop;
 #[cfg(test)]
 mod tests;
@@ -47,6 +50,11 @@ pub struct SortwiseApp {
     pub explorer_dir: PathBuf,
     pub explorer_entries: Vec<ExplorerEntry>,
     pub explorer_loaded_dir: Option<PathBuf>,
+    /// Folder whose listing is running on a worker, with the request number.
+    pub explorer_listing: Option<(PathBuf, u64)>,
+    pub explorer_list_seq: u64,
+    /// Bumped on every inline-video start; stale decoders are dropped.
+    pub inline_video_seq: u64,
     /// Row to return to in the Explorer, folder modal and All files lists.
     pub explorer_focus: ListFocus,
     /// Rubber-band selection in progress (Dual pane).
@@ -182,7 +190,22 @@ pub struct SortwiseApp {
     pub match_media_payload: bool,
     pub skip_logs_and_locks: bool,
     pub io_profile: IoProfile,
+    /// Cancels the duplicate scan only.
     pub token: CancellationToken,
+    /// Cancels the empty-folders scan only.
+    pub empty_token: CancellationToken,
+    /// Cancels the archive scan only.
+    pub archive_token: CancellationToken,
+    /// The view each mode was last showing. `view` is the one for the mode on screen.
+    pub(crate) mode_views: std::collections::HashMap<AppMode, AppView>,
+    /// Mode that started the current duplicate scan: its progress and results go there.
+    pub(crate) scan_mode: AppMode,
+    /// Cancel flags for the operations that have no token of their own.
+    pub(crate) movable_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) queue_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) extract_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Trash jobs running now: label and cancel flag. A flag held only by the job is finished.
+    pub(crate) trash_cancels: Vec<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     pub progress: Arc<Mutex<ScanProgress>>,
     pub result_rx: Option<Receiver<ScanResult>>,
     pub scan_work: ScanWorkKind,
@@ -253,6 +276,8 @@ pub struct SortwiseApp {
     pub twins_trash_selections: std::collections::HashMap<(PathBuf, PathBuf), (bool, bool)>,
     pub results_filter_folders: Option<(PathBuf, PathBuf)>,
     pub twins_compare_pair: Option<(PathBuf, PathBuf, usize)>,
+    /// Pair and match the twins dual pane is showing, so it moves only when that changes.
+    pub(crate) twins_shown: Option<(PathBuf, PathBuf, usize)>,
     pub video_volume: f64,
 
     // ---- Empty Folders state ----
@@ -275,6 +300,20 @@ pub struct SortwiseApp {
     pub archive_files_move_rx: Option<std::sync::mpsc::Receiver<(usize, usize)>>,
     /// Real-time progress during a move: (files_done, total_files, current_filename)
     pub archive_files_move_progress: std::sync::Arc<std::sync::Mutex<(usize, usize, String)>>,
+    /// Background jobs (trash, rename, extract) waiting to be applied on the UI thread.
+    pub(crate) bg_jobs: Vec<std::sync::mpsc::Receiver<bg::Finish>>,
+    /// Open rename dialog, if any.
+    pub rename: Option<rename::RenameState>,
+    /// Launch-time access check has been started.
+    pub(crate) access_checked: bool,
+    /// Show the access dialog (a location is blocked and the user has not dismissed it).
+    pub(crate) access_prompt: bool,
+    /// Every location checked so far, with what macOS answered.
+    pub(crate) access_rows: Vec<(std::path::PathBuf, access::Access)>,
+    /// Locations already checked, so each drive is asked for once.
+    pub(crate) access_seen: std::collections::HashSet<std::path::PathBuf>,
+    pub(crate) access_busy: bool,
+    pub(crate) access_last_scan: Option<std::time::Instant>,
 }
 
 impl Default for SortwiseApp {
@@ -317,6 +356,9 @@ impl Default for SortwiseApp {
             explorer_dir: home,
             explorer_entries: Vec::new(),
             explorer_loaded_dir: None,
+            explorer_listing: None,
+            explorer_list_seq: 0,
+            inline_video_seq: 0,
             explorer_focus: ListFocus::default(),
             explorer_marquee: Default::default(),
             modal_focus: ListFocus::default(),
@@ -407,6 +449,14 @@ impl Default for SortwiseApp {
             skip_logs_and_locks: false,
             io_profile: IoProfile::default(),
             token: CancellationToken::new(),
+            empty_token: CancellationToken::new(),
+            archive_token: CancellationToken::new(),
+            mode_views: std::collections::HashMap::new(),
+            scan_mode: AppMode::Dedupe,
+            movable_cancel: Default::default(),
+            queue_cancel: Default::default(),
+            extract_cancel: Default::default(),
+            trash_cancels: Vec::new(),
             progress: Arc::new(Mutex::new(ScanProgress::default())),
             result_rx: None,
             scan_work: ScanWorkKind::default(),
@@ -453,6 +503,7 @@ impl Default for SortwiseApp {
             twins_trash_selections: std::collections::HashMap::new(),
             results_filter_folders: None,
             twins_compare_pair: None,
+            twins_shown: None,
             video_volume: 0.0,
             empty_folders_results: Vec::new(),
             empty_folders_selected: std::collections::HashSet::new(),
@@ -471,6 +522,14 @@ impl Default for SortwiseApp {
             archive_files_moving: false,
             archive_files_move_rx: None,
             archive_files_move_progress: std::sync::Arc::new(std::sync::Mutex::new((0, 0, String::new()))),
+            bg_jobs: Vec::new(),
+            rename: None,
+            access_checked: false,
+            access_prompt: false,
+            access_rows: Vec::new(),
+            access_seen: std::collections::HashSet::new(),
+            access_busy: false,
+            access_last_scan: None,
         }
     }
 }

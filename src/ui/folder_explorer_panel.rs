@@ -150,6 +150,7 @@ fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, tile_w: 
     let mut open_grid = false;
     let mut queue_action: Option<usize> = None;
     let mut trash_action = false;
+    let mut rename_action = false;
     let mut reveal_action = false;
 
     let resp = egui::Frame::none()
@@ -163,7 +164,7 @@ fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, tile_w: 
             ui.vertical(|ui| {
                 // Top: the folder and what is inside it.
                 let art = ui.cursor().min;
-                draw_folder(app, ui, egui::vec2(tile_w, tile_w * FOLDER_ART_RATIO), &e.path, e.modified);
+                draw_folder(app, ui, egui::vec2(tile_w, tile_w * FOLDER_ART_RATIO), &e.path, e.modified, false);
                 if is_staged {
                     let at = egui::Rect::from_min_size(art, egui::vec2(70.0, 18.0));
                     ui.new_child(egui::UiBuilder::new().max_rect(at)).horizontal(|ui| {
@@ -245,6 +246,10 @@ fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, tile_w: 
             ui.close_menu();
         }
         ui.separator();
+        if ui.button("Rename").clicked() {
+            rename_action = true;
+            ui.close_menu();
+        }
         if ui.button("Move to Trash").clicked() {
             trash_action = true;
             ui.close_menu();
@@ -285,6 +290,8 @@ fn folder_tile_ui(app: &mut SortwiseApp, ui: &mut egui::Ui, idx: usize, tile_w: 
         app.explorer_toggle_queue(q_idx, e.path.clone());
     } else if reveal_action {
         reveal_in_folder(&e.path);
+    } else if rename_action {
+        app.rename_start(e.path.clone());
     } else if trash_action {
         // Same confirm dialog as every other trash.
         crate::ui::explorer_panel::queue_trash(app, vec![(e.path.clone(), 0)]);

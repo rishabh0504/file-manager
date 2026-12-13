@@ -61,12 +61,13 @@ impl SortwiseApp {
     }
 
     pub fn start_scan(&mut self) {
+        self.scan_mode = self.mode;
         self.apply_message = None;
         self.apply_errors = None;
         self.clear_preview_cache();
         self.results_selected_group = None;
         self.results_filter.clear();
-        self.view = AppView::Scanning;
+        self.set_view_of(self.scan_mode, AppView::Scanning);
         self.scan_started_at = Some(Instant::now());
         self.set_last_result(None);
         self.scan_work = ScanWorkKind::FullScan;
@@ -145,6 +146,7 @@ impl SortwiseApp {
 
     /// Re-hash and re-group only the files listed in the current duplicate report (no full tree walk).
     pub fn start_refresh_findings(&mut self) {
+        self.scan_mode = self.mode;
         let Some(prev) = self.last_result.clone() else {
             return;
         };
@@ -153,7 +155,7 @@ impl SortwiseApp {
         }
         self.apply_message = None;
         self.apply_errors = None;
-        self.view = AppView::Scanning;
+        self.set_view_of(self.scan_mode, AppView::Scanning);
         self.scan_work = ScanWorkKind::RefreshFindings;
         self.token = CancellationToken::new();
         {
@@ -206,7 +208,7 @@ impl SortwiseApp {
         self.set_last_result(Some(partial));
         self.results_selected_group = has_groups.then_some(0);
         self.results_selected_file_in_group = 0;
-        self.view = AppView::Results;
+        self.set_view_of(self.scan_mode, AppView::Results);
     }
 
     pub(crate) fn poll_result(&mut self) {
@@ -218,7 +220,7 @@ impl SortwiseApp {
                     self.result_rx = None;
                     self.live_rx = None;
                     self.scan_work = ScanWorkKind::FullScan;
-                    self.view = if self.last_result.is_some() { AppView::Results } else { AppView::Scan };
+                    self.set_view_of(self.scan_mode, if self.last_result.is_some() { AppView::Results } else { AppView::Scan });
                     worker_lost_dialog("The scan");
                     return;
                 }
@@ -240,7 +242,7 @@ impl SortwiseApp {
                 self.result_rx = None;
                 self.live_rx = None;
                 self.live_groups.clear();
-                self.view = AppView::Results;
+                self.set_view_of(self.scan_mode, AppView::Results);
                 self.scan_work = ScanWorkKind::FullScan;
 
                 if let Some(p) = prior_path {
@@ -284,14 +286,14 @@ impl SortwiseApp {
         self.empty_folders_results.clear();
         self.empty_folders_selected.clear();
         self.empty_folders_scanning = true;
-        self.view = AppView::Scanning;
-        self.token = CancellationToken::new();
+        self.set_view_of(AppMode::EmptyFolders, AppView::Scanning);
+        self.empty_token = CancellationToken::new();
 
         let (tx, rx) = std::sync::mpsc::channel();
         self.empty_folders_rx = Some(rx);
 
         let roots = self.roots.clone();
-        let token = self.token.clone_token();
+        let token = self.empty_token.clone_token();
         let progress_count = Arc::clone(&self.empty_folders_progress_count);
         let progress_path = Arc::clone(&self.empty_folders_progress_path);
 
@@ -321,7 +323,7 @@ impl SortwiseApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.empty_folders_scanning = false;
                     self.empty_folders_rx = None;
-                    self.view = AppView::Scan;
+                    self.set_view_of(AppMode::EmptyFolders, AppView::Scan);
                     worker_lost_dialog("The empty-folder scan");
                     return;
                 }
@@ -331,7 +333,7 @@ impl SortwiseApp {
                 self.empty_folders_results = res;
                 self.empty_folders_scanning = false;
                 self.empty_folders_rx = None;
-                self.view = AppView::Results;
+                self.set_view_of(AppMode::EmptyFolders, AppView::Results);
             }
         }
     }
@@ -340,14 +342,14 @@ impl SortwiseApp {
         self.archive_files_results.clear();
         self.archive_files_selected.clear();
         self.archive_files_scanning = true;
-        self.view = AppView::Scanning;
-        self.token = CancellationToken::new();
+        self.set_view_of(AppMode::ArchiveFiles, AppView::Scanning);
+        self.archive_token = CancellationToken::new();
 
         let (tx, rx) = std::sync::mpsc::channel();
         self.archive_files_rx = Some(rx);
 
         let roots = self.roots.clone();
-        let token = self.token.clone_token();
+        let token = self.archive_token.clone_token();
         let progress_count = Arc::clone(&self.archive_files_progress_count);
         let progress_path = Arc::clone(&self.archive_files_progress_path);
 
@@ -377,7 +379,7 @@ impl SortwiseApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.archive_files_scanning = false;
                     self.archive_files_rx = None;
-                    self.view = AppView::Scan;
+                    self.set_view_of(AppMode::ArchiveFiles, AppView::Scan);
                     worker_lost_dialog("The archive scan");
                     return;
                 }
@@ -388,7 +390,7 @@ impl SortwiseApp {
                 self.archive_files_selected = self.archive_files_results.iter().cloned().collect();
                 self.archive_files_scanning = false;
                 self.archive_files_rx = None;
-                self.view = AppView::Results;
+                self.set_view_of(AppMode::ArchiveFiles, AppView::Results);
             }
         }
     }
@@ -426,7 +428,7 @@ impl SortwiseApp {
                 self.archive_files_results.retain(|p| p.symlink_metadata().is_ok());
                 self.archive_files_selected.retain(|p| p.symlink_metadata().is_ok());
                 if self.archive_files_results.is_empty() {
-                    self.view = AppView::Scan;
+                    self.set_view_of(AppMode::ArchiveFiles, AppView::Scan);
                 }
             }
         }
@@ -519,4 +521,32 @@ fn worker_lost_dialog(what: &str) {
         .set_description(format!("{what} stopped unexpectedly. Nothing else was changed. Please try again."))
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
+}
+
+impl SortwiseApp {
+    /// Switch the workspace. The view of the mode being left is kept, so a scan that is still
+    /// running in it shows its progress or results when the user comes back.
+    pub fn set_mode(&mut self, mode: AppMode) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode_views.insert(self.mode, self.view);
+        self.mode = mode;
+        self.view = self.mode_views.get(&mode).copied().unwrap_or(AppView::Scan);
+        // A scan still running for this mode comes back to its progress page, not to the partial
+        // results the user may have been browsing.
+        if self.result_rx.is_some() && self.scan_mode == mode {
+            self.view = AppView::Scanning;
+        }
+    }
+
+    /// Set the view of `mode`, whichever mode is on screen. Background scans report through
+    /// this, so a finished scan never changes what another mode shows.
+    pub(crate) fn set_view_of(&mut self, mode: AppMode, view: AppView) {
+        if mode == self.mode {
+            self.view = view;
+        } else {
+            self.mode_views.insert(mode, view);
+        }
+    }
 }
